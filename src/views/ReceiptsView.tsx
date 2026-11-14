@@ -173,6 +173,7 @@ function ReceiptIssueForm(props: { onClose: () => void; onIssued: (receipt: Issu
   const [issueDate, setIssueDate] = useState(todayYmd());
   const [note, setNote] = useState("お品代として");
   const [issuerName, setIssuerName] = useState(() => loadReceiptIssuerName());
+  const storedIssuerName = useRef(issuerName);
   const [recordJournal, setRecordJournal] = useState(false);
   const [methodId, setMethodId] = useState(
     () => methods.find((a) => a.id === "cash")?.id ?? methods[0]?.id ?? "",
@@ -182,6 +183,13 @@ function ReceiptIssueForm(props: { onClose: () => void; onIssued: (receipt: Issu
   );
   const [errors, setErrors] = useState<string[]>([]);
   const pointerDownOnOverlay = useRef(false);
+
+  useEffect(() => subscribeBooks(() => {
+    const previous = storedIssuerName.current;
+    const next = loadReceiptIssuerName();
+    storedIssuerName.current = next;
+    setIssuerName(current => current === previous ? next : current);
+  }), []);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {

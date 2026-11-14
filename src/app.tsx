@@ -27,6 +27,8 @@ import { markOnboardingDone, shouldShowOnboarding, subscribeOnboardingRequests }
 import { useLlmConfig, useRoomProviders } from "@tik-choco/mistai/preact";
 import { loadLocalSettings, subscribeLocalSettings } from "./lib/llmSettings";
 import { rooms } from "./lib/network";
+import { consumeDeviceLink } from "./lib/vault/link";
+import { vault } from "./lib/vault";
 
 const TABS: { id: MainTab; label: string; icon: typeof House }[] = [
   { id: "home", label: "家計簿", icon: House },
@@ -39,9 +41,10 @@ const TABS: { id: MainTab; label: string; icon: typeof House }[] = [
 
 const TAB_ORDER = TABS.map((t) => t.id);
 
-export function App() {
+export function App({ initialVaultCode = null }: { initialVaultCode?: string | null }) {
   const { theme, toggleTheme } = useTheme();
-  const [tab, setTab] = useState<MainTab>(() => readHash().tab ?? "home");
+  const [pendingVaultCode, setPendingVaultCode] = useState(initialVaultCode);
+  const [tab, setTab] = useState<MainTab>(() => initialVaultCode ? "settings" : readHash().tab ?? "home");
   const dir = useEnterDirection(TAB_ORDER, tab);
   const mainRef = useRef<HTMLElement>(null);
 
@@ -52,8 +55,15 @@ export function App() {
 
   useEffect(
     () =>
-      onHashChange((state) => {
-        if (state.tab) setTab(state.tab);
+      onHashChange(() => {
+        const code = consumeDeviceLink();
+        if (code) {
+          setPendingVaultCode(code);
+          setTab("settings");
+          return;
+        }
+        const tab = readHash().tab;
+        if (tab) setTab(tab);
       }),
     [],
   );
@@ -121,7 +131,7 @@ export function App() {
           {tab === "ledger" && <LedgerView />}
           {tab === "reports" && <ReportsView />}
           {tab === "receipts" && <ReceiptsView />}
-          {tab === "settings" && <SettingsView />}
+          {tab === "settings" && <SettingsView pendingVaultCode={pendingVaultCode} onVaultLinkHandled={() => setPendingVaultCode(null)} vault={vault} />}
         </div>
       </main>
       {showOnboarding && <Onboarding onClose={closeOnboarding} />}

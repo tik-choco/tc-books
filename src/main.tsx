@@ -4,8 +4,10 @@ import { App } from "./app.tsx";
 import { writeAppManifest } from "./lib/appManifest";
 import { BUS_VERSION } from "./lib/sharedBus";
 import { startBooksBackupPublisher } from "./lib/booksBackupPublisher";
+import { consumeDeviceLink } from "./lib/vault/link";
 
-render(<App />, document.getElementById("app")!);
+const initialVaultCode = consumeDeviceLink();
+render(<App initialVaultCode={initialVaultCode} />, document.getElementById("app")!);
 
 writeAppManifest({
   app: "tc-books",

@@ -30,7 +30,7 @@ export default defineConfig(({ mode }) => {
   return {
   base: process.env.VITE_BASE_PATH || '/',
   plugins: [preact()],
-  resolve: { alias },
+  resolve: { alias, dedupe: ['preact'] },
   optimizeDeps: { exclude: ['@tik-choco/mistlib', '@tik-choco/mistlib-web'] },
   // The dev server refuses to serve files outside the project root
   // (server.fs.allow) — and the local engine lives outside it. Widen the

@@ -15,10 +15,14 @@ import {
 import { requestOnboarding } from "../lib/onboarding";
 import { paneEnterClass, useEnterDirection } from "../hooks/useEnterDirection";
 import { BooksAiSettings } from "../components/BooksAiSettings";
-import { aiMessages } from "../lib/llmMessages";
+import { aiMessages, getAiLocale } from "../lib/llmMessages";
 import { createBook, deleteBook, getActiveBookId, loadBooks, renameBook, setActiveBook, subscribeBooks, updateBookKind } from "../lib/store";
 import type { Book, BookKind } from "../types";
 import { BOOK_KIND_LABEL, BOOK_KIND_ORDER } from "../components/BookSwitcher";
+import { VaultPanel } from "@tik-choco/mistvault/preact";
+import { vaultMessage } from "@tik-choco/mistvault";
+import type { VaultController } from "@tik-choco/mistvault";
+import "@tik-choco/mistvault/ui.css";
 import "../styles/settings.css";
 
 // Read-only presence check for booksBackupPublisher's publish-state record —
@@ -81,14 +85,20 @@ function saveSettingsTab(tab: SettingsTabId): void {
   }
 }
 
-export function SettingsView(): JSX.Element {
+export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
+  vault: VaultController;
+  pendingVaultCode: string | null;
+  onVaultLinkHandled: () => void;
+}): JSX.Element {
   const [aiLabel, setAiLabel] = useState(() => aiMessages().aiSettings);
+  const [locale, setLocale] = useState(getAiLocale);
   useEffect(() => {
-    const update = () => setAiLabel(aiMessages().aiSettings);
+    const update = () => { setAiLabel(aiMessages().aiSettings); setLocale(getAiLocale()); };
     window.addEventListener("tc-books:ai-locale-change", update);
     return () => window.removeEventListener("tc-books:ai-locale-change", update);
   }, []);
-  const [activeTab, setActiveTabState] = useState<SettingsTabId>(() => loadSettingsTab());
+  const [activeTab, setActiveTabState] = useState<SettingsTabId>(() => pendingVaultCode ? "backup" : loadSettingsTab());
+  useEffect(() => { if (pendingVaultCode) setActiveTabState("backup"); }, [pendingVaultCode]);
   function setActiveTab(tab: SettingsTabId): void {
     setActiveTabState(tab);
     saveSettingsTab(tab);
@@ -367,6 +377,20 @@ export function SettingsView(): JSX.Element {
               <p class="settings-hint" role="status">
                 {backupPublished ? "最終発行: 済み" : "最終発行: 未発行（起動後しばらくすると自動で発行されます）"}
               </p>
+              <div class="settings-vault">
+                {pendingVaultCode && (
+                  <div class="settings-vault-confirm" role="group" aria-label={vaultMessage(locale, "confirm")}>
+                    <p>{vaultMessage(locale, "confirmation")}</p>
+                    <div class="mv-row">
+                      <button type="button" class="settings-btn settings-btn-ghost" onClick={() => {
+                        if (vault.importCode(pendingVaultCode)) onVaultLinkHandled();
+                      }}>{vaultMessage(locale, "confirm")}</button>
+                      <button type="button" class="settings-btn settings-btn-ghost" onClick={onVaultLinkHandled}>{vaultMessage(locale, "cancel")}</button>
+                    </div>
+                  </div>
+                )}
+                <VaultPanel controller={vault} locale={locale} appName="TC Books" />
+              </div>
             </section>
           ) : null}
 

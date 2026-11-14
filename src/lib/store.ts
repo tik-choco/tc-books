@@ -24,6 +24,10 @@
 import type { Account, AccountType, Book, BookKind, BooksBundle, IssuedReceipt, JournalEntry, JournalLine, MultiBookBundle, ReceiptDraft, ReceiptDraftForm } from "../types";
 import { bytesToDataUrl, dataUrlToBytes } from "./image";
 import { storageAdd, storageGet } from "./mistClient";
+import { METADATA_KEY, readMetadata, recordChanges, recordKey, writeMetadata } from "./vault/metadata";
+import type { RecordKind, Revision } from "./vault/metadata";
+import { cachePart, readPart, VAULT_PART_PREFIX } from "./vault/parts";
+import type { ImagePart } from "./vault/parts";
 
 // Legacy (pre-multi-book) unsuffixed keys. Still used as the *prefix* for the
 // namespaced per-book keys (`${LEGACY_ENTRIES_KEY}:${bookId}`) so
@@ -184,6 +188,8 @@ interface StoredReceiptDraft {
   imageDataUrl?: string;
   imageCid?: string;
   imageMime?: string;
+  imagePart?: string;
+  imageSize?: number;
   form: ReceiptDraftForm | null;
   createdAt: string;
   updatedAt: string;
@@ -195,7 +201,8 @@ function sanitizeReceiptDraft(value: unknown): StoredReceiptDraft | null {
   if (!id) return null;
   const imageDataUrl = typeof value.imageDataUrl === "string" && value.imageDataUrl ? value.imageDataUrl : "";
   const imageCid = typeof value.imageCid === "string" && value.imageCid ? value.imageCid : "";
-  if (!imageDataUrl && !imageCid) return null;
+  const imagePart = typeof value.imagePart === "string" && /^f:[a-f0-9]{64}$/.test(value.imagePart) ? value.imagePart : "";
+  if (!imageDataUrl && !imageCid && !imagePart) return null;
   const stage = typeof value.stage === "string" && RECEIPT_DRAFT_STAGES.includes(value.stage) ? (value.stage as ReceiptDraft["stage"]) : "preview";
   const form = sanitizeReceiptDraftForm(value.form);
   const now = new Date().toISOString();
@@ -210,6 +217,10 @@ function sanitizeReceiptDraft(value: unknown): StoredReceiptDraft | null {
   };
   if (imageDataUrl) draft.imageDataUrl = imageDataUrl;
   if (imageCid) draft.imageCid = imageCid;
+  if (imagePart) {
+    draft.imagePart = imagePart;
+    draft.imageSize = typeof value.imageSize === "number" ? value.imageSize : 0;
+  }
   if (typeof value.imageMime === "string" && value.imageMime) draft.imageMime = value.imageMime;
   return draft;
 }
@@ -304,29 +315,41 @@ function uploadDraftImage(dataUrl: string): Promise<{ cid: string; mime: string 
  */
 async function readDraftsRaw(bookId: string): Promise<StoredReceiptDraft[]> {
   const drafts = readDraftsRawSync(bookId);
-  let migrated = false;
-  const next = await Promise.all(
+  const migrated = new Map<string, { before: StoredReceiptDraft; after: StoredReceiptDraft }>();
+  await Promise.all(
     drafts.map(async (draft) => {
-      if (!draft.imageDataUrl || draft.imageCid) return draft;
+      if (!draft.imageDataUrl || draft.imageCid) return;
       try {
         const { cid, mime } = await uploadDraftImage(draft.imageDataUrl);
-        migrated = true;
-        const rest: StoredReceiptDraft = { ...draft, imageCid: cid, imageMime: mime };
-        delete rest.imageDataUrl;
-        return rest;
+        const after: StoredReceiptDraft = { ...draft, imageCid: cid, imageMime: mime };
+        delete after.imageDataUrl;
+        migrated.set(draft.id, { before: draft, after });
       } catch (error) {
         console.warn(`tc-books: failed to migrate receipt draft image ${draft.id}`, error);
-        return draft;
       }
     }),
   );
-  if (migrated) persistDrafts(bookId, next);
-  return next;
+  // Uploads may overlap a restore, edit or deletion. Check and write the
+  // latest collection synchronously, replacing only unchanged drafts.
+  const current = readDraftsRawSync(bookId);
+  let changed = false;
+  const next = current.map(draft => {
+    const migration = migrated.get(draft.id);
+    if (!migration || JSON.stringify(draft) !== JSON.stringify(migration.before)) return draft;
+    changed = true;
+    return migration.after;
+  });
+  if (changed) persistDrafts(bookId, next);
+  return readDraftsRawSync(bookId);
 }
 
 /** ReceiptDraft (呼び出し側向け・imageDataUrl解決済み) への変換。取得に失敗した場合はnull */
 async function hydrateDraft(stored: StoredReceiptDraft): Promise<ReceiptDraft | null> {
   let imageDataUrl = stored.imageDataUrl ?? "";
+  if (!imageDataUrl && stored.imagePart) {
+    const bytes = await readPart(stored.imagePart);
+    if (bytes) imageDataUrl = bytesToDataUrl(bytes, stored.imageMime || "image/jpeg");
+  }
   if (!imageDataUrl && stored.imageCid) {
     try {
       const bytes = await storageGet(stored.imageCid);
@@ -348,17 +371,43 @@ async function hydrateDraft(stored: StoredReceiptDraft): Promise<ReceiptDraft | 
   };
 }
 
-function notifyChanged(): void {
+function notifyChanged(source: "local" | "vault" = "local"): void {
   try {
-    window.dispatchEvent(new CustomEvent(CHANGE_EVENT));
+    window.dispatchEvent(new CustomEvent(CHANGE_EVENT, { detail: { source } }));
   } catch {
     // window unavailable (non-browser test context without dispatch support)
   }
 }
 
+function withStorageRollback(keys: string[], update: () => void): void {
+  const previous = new Map([...new Set([...keys, METADATA_KEY])].map(key => [key, localStorage.getItem(key)]));
+  try {
+    update();
+  } catch (error) {
+    const retry: Array<[string, string | null]> = [];
+    const restore = (key: string, value: string | null) => {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    };
+    for (const [key, value] of [...previous].reverse()) {
+      try {
+        restore(key, value);
+      } catch { retry.push([key, value]); }
+    }
+    for (const [key, value] of retry) {
+      try { restore(key, value); } catch { /* Preserve the original error after retrying every key. */ }
+    }
+    throw error;
+  }
+}
+
 function persistEntries(bookId: string, entries: JournalEntry[]): void {
   try {
-    localStorage.setItem(entriesKey(bookId), JSON.stringify({ v: 1, entries }));
+    const before = readEntriesRaw(bookId);
+    withStorageRollback([entriesKey(bookId)], () => {
+      localStorage.setItem(entriesKey(bookId), JSON.stringify({ v: 1, entries }));
+      recordChanges("entry", bookId, before.map(value => ({ id: value.id, value })), entries.map(value => ({ id: value.id, value })));
+    });
     notifyChanged();
   } catch (error) {
     console.warn("tc-books: failed to persist journal entries", error);
@@ -367,7 +416,11 @@ function persistEntries(bookId: string, entries: JournalEntry[]): void {
 
 function persistAccounts(bookId: string, accounts: Account[]): void {
   try {
-    localStorage.setItem(accountsKey(bookId), JSON.stringify({ v: 1, accounts }));
+    const before = readAccountsRaw(bookId);
+    withStorageRollback([accountsKey(bookId)], () => {
+      localStorage.setItem(accountsKey(bookId), JSON.stringify({ v: 1, accounts }));
+      recordChanges("account", bookId, before.map(value => ({ id: value.id, value })), accounts.map(value => ({ id: value.id, value })));
+    });
     notifyChanged();
   } catch (error) {
     console.warn("tc-books: failed to persist custom accounts", error);
@@ -376,7 +429,11 @@ function persistAccounts(bookId: string, accounts: Account[]): void {
 
 function persistDrafts(bookId: string, drafts: StoredReceiptDraft[]): void {
   try {
-    localStorage.setItem(draftsKey(bookId), JSON.stringify({ v: 1, drafts }));
+    const before = readDraftsRawSync(bookId);
+    withStorageRollback([draftsKey(bookId)], () => {
+      localStorage.setItem(draftsKey(bookId), JSON.stringify({ v: 1, drafts }));
+      recordChanges("draft", bookId, before.map(value => ({ id: value.id, value })), drafts.map(value => ({ id: value.id, value })));
+    });
     notifyChanged();
   } catch (error) {
     console.warn("tc-books: failed to persist receipt drafts", error);
@@ -385,7 +442,11 @@ function persistDrafts(bookId: string, drafts: StoredReceiptDraft[]): void {
 
 function persistIssuedReceipts(bookId: string, receipts: IssuedReceipt[]): void {
   try {
-    localStorage.setItem(issuedReceiptsKey(bookId), JSON.stringify({ v: 1, receipts }));
+    const before = readIssuedReceiptsRaw(bookId);
+    withStorageRollback([issuedReceiptsKey(bookId)], () => {
+      localStorage.setItem(issuedReceiptsKey(bookId), JSON.stringify({ v: 1, receipts }));
+      recordChanges("receipt", bookId, before.map(value => ({ id: value.id, value })), receipts.map(value => ({ id: value.id, value })));
+    });
     notifyChanged();
   } catch (error) {
     console.warn("tc-books: failed to persist issued receipts", error);
@@ -394,7 +455,11 @@ function persistIssuedReceipts(bookId: string, receipts: IssuedReceipt[]): void 
 
 function persistReceiptIssuerName(bookId: string, name: string): void {
   try {
-    localStorage.setItem(receiptIssuerKey(bookId), JSON.stringify({ v: 1, name }));
+    const before = safeGetItem(receiptIssuerKey(bookId)) === null ? [] : [{ id: "issuer", value: readReceiptIssuerNameRaw(bookId) }];
+    withStorageRollback([receiptIssuerKey(bookId)], () => {
+      localStorage.setItem(receiptIssuerKey(bookId), JSON.stringify({ v: 1, name }));
+      recordChanges("issuer", bookId, before, [{ id: "issuer", value: name }]);
+    });
     notifyChanged();
   } catch (error) {
     console.warn("tc-books: failed to persist receipt issuer name", error);
@@ -420,11 +485,26 @@ function safeGetItem(key: string): string | null {
   }
 }
 
-function persistRegistry(registry: BooksRegistry): void {
+function persistRegistry(registry: BooksRegistry, track = true): boolean {
   try {
-    localStorage.setItem(BOOKS_KEY, JSON.stringify(registry));
+    const raw = safeGetItem(BOOKS_KEY);
+    let previous: Partial<BooksRegistry> = {};
+    if (raw) {
+      try { previous = JSON.parse(raw) as Partial<BooksRegistry>; } catch { /* Reset an invalid registry. */ }
+    }
+    const oldBooks = Array.isArray(previous?.books) ? previous.books.map(sanitizeBook).filter((book): book is Book => book !== null) : [];
+    withStorageRollback([BOOKS_KEY], () => {
+      localStorage.setItem(BOOKS_KEY, JSON.stringify(registry));
+      if (track) {
+        recordChanges("book", "", oldBooks.map(value => ({ id: value.id, value })), registry.books.map(value => ({ id: value.id, value })));
+        const oldActive = typeof previous?.activeBookId === "string" ? [{ id: "active", value: previous.activeBookId }] : [];
+        recordChanges("active", "", oldActive, [{ id: "active", value: registry.activeBookId }]);
+      }
+    });
+    return true;
   } catch (error) {
     console.warn("tc-books: failed to persist books registry", error);
+    return false;
   }
 }
 
@@ -455,7 +535,15 @@ function migrateLegacyDataIfPresent(bookId: string): void {
 function createDefaultRegistry(): BooksRegistry {
   const registry: BooksRegistry = { v: 1, books: [defaultBook()], activeBookId: DEFAULT_BOOK_ID };
   migrateLegacyDataIfPresent(DEFAULT_BOOK_ID);
-  persistRegistry(registry);
+  persistRegistry(registry, false);
+  try {
+    const records = readMetadata().records.filter(record => record.kind !== "active" && !(record.kind === "book" && record.id === DEFAULT_BOOK_ID));
+    records.push({ kind: "book", bookId: "", id: DEFAULT_BOOK_ID, updatedAt: 0, deleted: false });
+    records.push({ kind: "active", bookId: "", id: "active", updatedAt: 0, deleted: false });
+    writeMetadata(records, "restore");
+  } catch (error) {
+    console.warn("tc-books: failed to persist record revisions", error);
+  }
   return registry;
 }
 
@@ -585,6 +673,11 @@ export async function upsertReceiptDraft(draft: ReceiptDraft): Promise<void> {
   };
   const idx = existing.findIndex((d) => d.id === draft.id);
   if (idx >= 0) {
+    const previous = existing[idx];
+    if (previous.imageCid === uploaded.cid && previous.imagePart) {
+      stored.imagePart = previous.imagePart;
+      stored.imageSize = previous.imageSize;
+    }
     existing[idx] = stored;
   } else {
     existing.push(stored);
@@ -653,6 +746,7 @@ export function subscribeBooks(cb: () => void): () => void {
       event.key.startsWith(LEGACY_ENTRIES_KEY) ||
       event.key.startsWith(LEGACY_ACCOUNTS_KEY) ||
       event.key.startsWith(LEGACY_DRAFTS_KEY) ||
+      event.key.startsWith(VAULT_PART_PREFIX) ||
       event.key.startsWith(ISSUED_RECEIPTS_KEY) ||
       event.key.startsWith(RECEIPT_ISSUER_KEY)
     ) {
@@ -663,6 +757,24 @@ export function subscribeBooks(cb: () => void): () => void {
   window.addEventListener("storage", onStorage);
   return () => {
     window.removeEventListener(CHANGE_EVENT, cb);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+export function subscribeVaultChanges(cb: () => void): () => void {
+  function onLocal(event: Event) {
+    if ((event as CustomEvent<{ source?: string }>).detail?.source !== "vault") cb();
+  }
+  function onStorage(event: StorageEvent) {
+    if (event.key !== METADATA_KEY || !event.newValue) return;
+    try {
+      if (JSON.parse(event.newValue).change === "local") cb();
+    } catch { /* Ignore invalid metadata. */ }
+  }
+  window.addEventListener(CHANGE_EVENT, onLocal);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(CHANGE_EVENT, onLocal);
     window.removeEventListener("storage", onStorage);
   };
 }
@@ -698,8 +810,7 @@ export function setActiveBook(id: string): void {
   const registry = ensureRegistry();
   if (!registry.books.some((b) => b.id === id)) return;
   if (registry.activeBookId === id) return;
-  persistRegistry({ ...registry, activeBookId: id });
-  notifyChanged();
+  if (persistRegistry({ ...registry, activeBookId: id })) notifyChanged();
 }
 
 /** 新規帳簿を作成してレジストリに追加する。アクティブ化はしない (呼び出し側の責務) */
@@ -711,8 +822,7 @@ export function createBook(name: string, kind: BookKind): Book {
     kind,
     createdAt: new Date().toISOString(),
   };
-  persistRegistry({ ...registry, books: [...registry.books, book] });
-  notifyChanged();
+  if (persistRegistry({ ...registry, books: [...registry.books, book] })) notifyChanged();
   return book;
 }
 
@@ -722,8 +832,7 @@ export function renameBook(id: string, name: string): void {
   if (idx < 0) return;
   const books = [...registry.books];
   books[idx] = { ...books[idx], name };
-  persistRegistry({ ...registry, books });
-  notifyChanged();
+  if (persistRegistry({ ...registry, books })) notifyChanged();
 }
 
 /** 未知IDまたは未知kindはno-op */
@@ -734,8 +843,7 @@ export function updateBookKind(id: string, kind: BookKind): void {
   if (idx < 0) return;
   const books = [...registry.books];
   books[idx] = { ...books[idx], kind };
-  persistRegistry({ ...registry, books });
-  notifyChanged();
+  if (persistRegistry({ ...registry, books })) notifyChanged();
 }
 
 /**
@@ -752,18 +860,30 @@ export function deleteBook(id: string): void {
   if (books.length === registry.books.length) return; // unknown id: no-op
 
   const activeBookId = registry.activeBookId === id ? books[0].id : registry.activeBookId;
-  persistRegistry({ v: 1, books, activeBookId });
-
+  const oldEntries = readEntriesRaw(id);
+  const oldAccounts = readAccountsRaw(id);
+  const oldDrafts = readDraftsRawSync(id);
+  const oldReceipts = readIssuedReceiptsRaw(id);
+  const oldIssuer = safeGetItem(receiptIssuerKey(id)) === null ? [] : [{ id: "issuer", value: readReceiptIssuerNameRaw(id) }];
   try {
-    localStorage.removeItem(entriesKey(id));
-    localStorage.removeItem(accountsKey(id));
-    localStorage.removeItem(draftsKey(id));
-    localStorage.removeItem(issuedReceiptsKey(id));
-    localStorage.removeItem(receiptIssuerKey(id));
+    const keys = [BOOKS_KEY, entriesKey(id), accountsKey(id), draftsKey(id), issuedReceiptsKey(id), receiptIssuerKey(id)];
+    withStorageRollback(keys, () => {
+      if (!persistRegistry({ v: 1, books, activeBookId })) throw new Error("Failed to update books registry");
+      localStorage.removeItem(entriesKey(id));
+      localStorage.removeItem(accountsKey(id));
+      localStorage.removeItem(draftsKey(id));
+      localStorage.removeItem(issuedReceiptsKey(id));
+      localStorage.removeItem(receiptIssuerKey(id));
+      recordChanges("entry", id, oldEntries.map(value => ({ id: value.id, value })), []);
+      recordChanges("account", id, oldAccounts.map(value => ({ id: value.id, value })), []);
+      recordChanges("draft", id, oldDrafts.map(value => ({ id: value.id, value })), []);
+      recordChanges("receipt", id, oldReceipts.map(value => ({ id: value.id, value })), []);
+      recordChanges("issuer", id, oldIssuer, []);
+    });
+    notifyChanged();
   } catch (error) {
     console.warn("tc-books: failed to remove deleted book's data", error);
   }
-  notifyChanged();
 }
 
 /** バックアップ用スナップショット (全帳簿分)。各帳簿のentriesはloadEntriesと同じソート順 */
@@ -777,5 +897,164 @@ export function loadMultiBookBundle(): MultiBookBundle {
       customAccounts: readAccountsRaw(book.id),
     })),
     exportedAt: new Date().toISOString(),
+  };
+}
+
+export interface VaultStoreBook {
+  bookId: string;
+  entries: JournalEntry[];
+  accounts: Account[];
+  receipts: IssuedReceipt[];
+  issuer: string | null;
+  drafts: VaultStoreDraft[];
+}
+
+export type VaultStoreDraft = ReceiptDraft | (Omit<ReceiptDraft, "imageDataUrl"> & ImagePart);
+
+export interface VaultStoreData {
+  books: Book[];
+  activeBookId: string;
+  data: VaultStoreBook[];
+}
+
+export async function readVaultStore(extraBookIds: string[]): Promise<VaultStoreData> {
+  const registry = ensureRegistry();
+  const ids = new Set([...registry.books.map(book => book.id), ...extraBookIds]);
+  const captured = [...ids].map(bookId => ({
+    bookId,
+    entries: readEntriesRaw(bookId),
+    accounts: readAccountsRaw(bookId),
+    receipts: readIssuedReceiptsRaw(bookId),
+    issuer: safeGetItem(receiptIssuerKey(bookId)) === null ? null : readReceiptIssuerNameRaw(bookId),
+    drafts: readDraftsRawSync(bookId),
+  }));
+  const images = new Map<string, Promise<Omit<ImagePart, "imageMime"> | null>>();
+  const data = await Promise.all(captured.map(async book => {
+    const drafts = await Promise.all(book.drafts.map(async draft => {
+      if (draft.imagePart) {
+        const { id, stage, imageName, form, createdAt, updatedAt } = draft;
+        return { id, stage, imageName, form, createdAt, updatedAt, imagePart: draft.imagePart, imageMime: draft.imageMime || "image/jpeg", imageSize: draft.imageSize ?? 0 };
+      }
+      if (!draft.imageCid || draft.imageDataUrl) return hydrateDraft(draft);
+      let pending = images.get(draft.imageCid);
+      if (!pending) {
+        pending = (async () => {
+          try {
+            const bytes = await storageGet(draft.imageCid!);
+            return { imagePart: await cachePart(bytes), imageSize: bytes.length };
+          } catch { return null; }
+        })();
+        images.set(draft.imageCid, pending);
+      }
+      const cached = await pending;
+      if (!cached) return null;
+      const image: ImagePart = { ...cached, imageMime: draft.imageMime || "image/jpeg" };
+      // Keep a known reference even if the local image is later evicted.
+      // This only changes the storage representation, not its revision.
+      try {
+        const current = readDraftsRawSync(book.bookId);
+        const index = current.findIndex(item => item.id === draft.id);
+        if (index >= 0 && JSON.stringify(current[index]) === JSON.stringify(draft)) {
+          current[index] = { ...current[index], ...image };
+          localStorage.setItem(draftsKey(book.bookId), JSON.stringify({ v: 1, drafts: current }));
+        }
+      } catch { /* The checkpoint can still use the reference when storage is full. */ }
+      const { id, stage, imageName, form, createdAt, updatedAt } = draft;
+      return { id, stage, imageName, form, createdAt, updatedAt, ...image };
+    }));
+    if (drafts.some(draft => draft === null)) throw new Error("A receipt draft image could not be read");
+    return { ...book, drafts: drafts as VaultStoreDraft[] };
+  }));
+  return { books: registry.books, activeBookId: registry.activeBookId, data };
+}
+
+export async function prepareVaultStore(data: VaultStoreData, revisions: Revision[], expected: Revision[]): Promise<() => void> {
+  const prepared = await Promise.all(data.data.map(async book => ({
+    ...book,
+    drafts: await Promise.all(book.drafts.map(async draft => {
+      if ("imagePart" in draft) return { ...draft };
+      const decoded = dataUrlToBytes(draft.imageDataUrl);
+      const image = { cid: await storageAdd(decoded.bytes), mime: decoded.mime };
+      const stored: StoredReceiptDraft = {
+        id: draft.id, stage: draft.stage, imageName: draft.imageName,
+        imageCid: image.cid, imageMime: image.mime, form: draft.form,
+        createdAt: draft.createdAt, updatedAt: draft.updatedAt,
+      };
+      return stored;
+    })),
+  })));
+
+  return () => {
+    const ids = new Set([
+      ...ensureRegistry().books.map(book => book.id),
+      ...readMetadata().records.map(record => record.bookId).filter(Boolean),
+      ...prepared.map(book => book.bookId),
+    ]);
+    const byId = new Map(prepared.map(book => [book.bookId, book]));
+    const writes = new Map<string, string | null>();
+    writes.set(BOOKS_KEY, JSON.stringify({ v: 1, books: data.books, activeBookId: data.activeBookId }));
+    for (const id of ids) {
+      const book = byId.get(id);
+      writes.set(entriesKey(id), book?.entries.length ? JSON.stringify({ v: 1, entries: book.entries }) : null);
+      writes.set(accountsKey(id), book?.accounts.length ? JSON.stringify({ v: 1, accounts: book.accounts }) : null);
+      writes.set(issuedReceiptsKey(id), book?.receipts.length ? JSON.stringify({ v: 1, receipts: book.receipts }) : null);
+      writes.set(receiptIssuerKey(id), book?.issuer != null ? JSON.stringify({ v: 1, name: book.issuer }) : null);
+      writes.set(draftsKey(id), book?.drafts.length ? JSON.stringify({ v: 1, drafts: book.drafts }) : null);
+    }
+    const expectedById = new Map(expected.map(record => [recordKey(record), record]));
+    const incoming = new Map(revisions.map(record => [recordKey(record), record]));
+    const changed = (revision: Revision) => JSON.stringify(expectedById.get(recordKey(revision))) !== JSON.stringify(revision);
+    const preserve = <T extends { id: string }>(kind: RecordKind, bookId: string, next: T[], current: T[], metadata: Revision[]) => {
+      const result = new Map(next.map(value => [value.id, value]));
+      for (const revision of metadata) {
+        if (revision.kind !== kind || revision.bookId !== bookId || !changed(revision)) continue;
+        result.delete(revision.id);
+        const value = current.find(item => item.id === revision.id);
+        if (!revision.deleted && value) result.set(value.id, value);
+      }
+      return [...result.values()];
+    };
+    const order = [...writes].sort(([a, av], [b, bv]) => {
+      const delta = (key: string, value: string | null) => (value?.length ?? 0) - (safeGetItem(key)?.length ?? 0);
+      return delta(b, bv) - delta(a, av);
+    });
+    withStorageRollback(order.map(([key]) => key), () => {
+      for (const [key, planned] of order) {
+        // Each collection's revision check and write share one synchronous block.
+        const metadata = readMetadata().records;
+        let value = planned;
+        if (key === BOOKS_KEY) {
+          const registry = ensureRegistry();
+          const books = preserve("book", "", data.books, registry.books, metadata);
+          const active = metadata.find(record => record.kind === "active");
+          const activeBookId = active && changed(active) ? registry.activeBookId : data.activeBookId;
+          value = JSON.stringify({ v: 1, books, activeBookId: books.some(book => book.id === activeBookId) ? activeBookId : books[0]?.id });
+        } else {
+          for (const id of ids) {
+            const book = byId.get(id);
+            const collection = <T extends { id: string }>(kind: RecordKind, field: string, next: T[], current: T[]) => {
+              const items = preserve(kind, id, next, current, metadata);
+              return items.length ? JSON.stringify({ v: 1, [field]: items }) : null;
+            };
+            if (key === entriesKey(id)) value = collection("entry", "entries", book?.entries ?? [], readEntriesRaw(id));
+            if (key === accountsKey(id)) value = collection("account", "accounts", book?.accounts ?? [], readAccountsRaw(id));
+            if (key === issuedReceiptsKey(id)) value = collection("receipt", "receipts", book?.receipts ?? [], readIssuedReceiptsRaw(id));
+            if (key === draftsKey(id)) value = collection("draft", "drafts", book?.drafts ?? [], readDraftsRawSync(id));
+            if (key === receiptIssuerKey(id)) {
+              const issuer = metadata.find(record => record.kind === "issuer" && record.bookId === id);
+              if (issuer && changed(issuer)) value = safeGetItem(key);
+            }
+          }
+        }
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+      }
+      for (const revision of readMetadata().records) {
+        // A local tombstone survives even if the incoming snapshot omitted it.
+        if (changed(revision) || (revision.deleted && !incoming.has(recordKey(revision)))) incoming.set(recordKey(revision), revision);
+      }
+      writeMetadata([...incoming.values()], "restore");
+    });
+    notifyChanged("vault");
   };
 }

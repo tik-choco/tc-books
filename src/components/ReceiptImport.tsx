@@ -22,7 +22,7 @@
 // comparing the sequence number captured at scan start. AbortError is
 // treated as silent cancellation, never surfaced as scanError.
 
-import { useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { Check, CircleAlert, ImagePlus, LoaderCircle, RefreshCw, ScanLine, Trash2, X } from "lucide-preact";
 import type { ImageInput } from "../lib/image";
@@ -31,7 +31,7 @@ import { scanReceipt } from "../lib/ocr";
 import type { ReceiptDraft, ReceiptDraftForm, ReceiptScan } from "../types";
 import { paymentMethods, quickExpenseCategories } from "../lib/accounts";
 import { buildQuickEntry, todayYmd, validateEntry } from "../lib/journal";
-import { deleteReceiptDraft, loadReceiptDrafts, upsertEntry, upsertReceiptDraft } from "../lib/store";
+import { deleteReceiptDraft, loadReceiptDrafts, subscribeBooks, upsertEntry, upsertReceiptDraft } from "../lib/store";
 import type { JournalEntry } from "../types";
 import "../styles/ocr.css";
 
@@ -103,10 +103,24 @@ export function ReceiptImportButton(props: {
   // 単調増加のスキャン世代カウンタ。中断/古いスキャンの結果が後から届いても
   // 現在の世代と一致しなければ無視する (stale result 対策)
   const scanSeqRef = useRef(0);
+  const draftLoadSeqRef = useRef(0);
 
   async function refreshDrafts() {
-    setDrafts(await loadReceiptDrafts());
+    const sequence = ++draftLoadSeqRef.current;
+    try {
+      const next = await loadReceiptDrafts();
+      if (sequence === draftLoadSeqRef.current) setDrafts(next);
+    } catch {
+      // Keep the current list if storage is temporarily unavailable.
+    }
   }
+
+  useEffect(() => {
+    if (!isOpen || stage !== "pick") return;
+    void refreshDrafts();
+    const unsubscribe = subscribeBooks(() => { void refreshDrafts(); });
+    return () => { draftLoadSeqRef.current++; unsubscribe(); };
+  }, [isOpen, stage]);
 
   function clearSaveTimer() {
     if (saveTimerRef.current !== null) {
