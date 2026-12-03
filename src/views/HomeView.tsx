@@ -148,6 +148,12 @@ export function HomeView(): JSX.Element {
     };
   }
 
+  function focusQuickEntry() {
+    const input = document.getElementById(fieldAttributes("amount").id);
+    input?.scrollIntoView?.({ block: "center" });
+    input?.focus();
+  }
+
   function fieldError(field: QuickField) {
     return visibleErrors.includes(field) && (
       <p id={`${formId}-${field}-error`} class="home-form-error" role="alert">
@@ -450,6 +456,9 @@ export function HomeView(): JSX.Element {
             <p class="home-empty-desc">
               {t.emptyMonthHint}
             </p>
+            <button type="button" class="btn btn-primary home-empty-action" onClick={focusQuickEntry}>
+              {t.emptyAction}
+            </button>
           </div>
         </section>
       ) : (
@@ -460,7 +469,7 @@ export function HomeView(): JSX.Element {
               {t.categoryBreakdown}
             </h2>
             {summary.byExpenseCategory.length === 0 ? (
-              <p class="home-breakdown-empty">今月の支出はまだありません。</p>
+              <p class="home-breakdown-empty">{t.emptyMonthExpenses}</p>
             ) : (
               <ul class="home-breakdown-list">
                 {summary.byExpenseCategory.map((c) => (
@@ -480,7 +489,7 @@ export function HomeView(): JSX.Element {
 
             {summary.byIncomeCategory.length > 0 && (
               <div class="home-breakdown-income">
-                <h3 class="home-breakdown-subtitle">収入内訳</h3>
+                <h3 class="home-breakdown-subtitle">{t.incomeBreakdown}</h3>
                 <ul class="home-breakdown-list home-breakdown-list--small">
                   {summary.byIncomeCategory.map((c) => (
                     <li class="home-breakdown-row home-breakdown-row--income" key={c.account.id}>
