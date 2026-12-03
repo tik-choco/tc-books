@@ -34,3 +34,40 @@ it("updates all main navigation labels when the display language changes", () =>
     document.documentElement.lang = previousLang;
   }
 });
+
+it.each([
+  ["ja", "TC Books へようこそ！", "閉じる", "はじめる", "戻る", "次へ", "準備完了です！", "完了"],
+  ["en", "Welcome to TC Books!", "Close", "Get started", "Back", "Next", "You're ready to go!", "Done"],
+  ["zh-CN", "欢迎使用 TC Books！", "关闭", "开始", "返回", "下一步", "准备就绪！", "完成"],
+] as const)("shows the first-run setup in %s", (locale, welcome, close, start, back, next, ready, done) => {
+  const root = document.createElement("div");
+  const previousLang = document.documentElement.lang;
+  document.body.append(root);
+
+  try {
+    setLocale(locale);
+    act(() => render(<App />, root));
+    const dialog = root.querySelector('[role="dialog"]')!;
+    const title = () => dialog.querySelector(".ob-title")?.textContent;
+    const actions = () => Array.from(dialog.querySelectorAll<HTMLButtonElement>("footer button"));
+    const labels = () => actions().map((button) => button.textContent);
+
+    expect(title()).toBe(welcome);
+    expect(dialog.querySelector("button.ob-close")?.getAttribute("aria-label")).toBe(close);
+    expect(labels()).toEqual([start]);
+    act(() => actions()[0].click());
+
+    expect(labels()).toEqual([back, next]);
+    act(() => actions()[1].click());
+
+    expect(title()).toBe(ready);
+    expect(labels()).toEqual([back, done]);
+    act(() => actions()[1].click());
+    expect(root.querySelector('[role="dialog"]')).toBeNull();
+  } finally {
+    act(() => render(null, root));
+    root.remove();
+    localStorage.clear();
+    document.documentElement.lang = previousLang;
+  }
+});
