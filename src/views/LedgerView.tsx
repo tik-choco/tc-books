@@ -10,6 +10,7 @@ import { loadEntries, subscribeBooks, upsertCustomAccount } from "../lib/store";
 import { accountById, allAccounts } from "../lib/accounts";
 import { todayYmd } from "../lib/journal";
 import { ledgerRows, monthRange } from "../lib/reports";
+import { FirstTransactionEmptyState } from "../components/FirstTransactionEmptyState";
 import "../styles/reports.css";
 
 type LedgerPeriodKind = "all" | "month";
@@ -279,6 +280,8 @@ export function LedgerView(): JSX.Element {
               「科目を追加」から勘定科目を作成すると、ここに総勘定元帳が表示されます。
             </p>
           </div>
+        ) : entries.length === 0 ? (
+          <FirstTransactionEmptyState />
         ) : (
           <>
             <div class="ledger-main-head">

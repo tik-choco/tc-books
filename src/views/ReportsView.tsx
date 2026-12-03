@@ -19,6 +19,7 @@ import {
 import { paneEnterClass, useEnterDirection } from "../hooks/useEnterDirection";
 import { CashflowChart } from "../components/charts/CashflowChart";
 import { CategoryBars } from "../components/charts/CategoryBars";
+import { FirstTransactionEmptyState } from "../components/FirstTransactionEmptyState";
 import "../styles/reports.css";
 
 type ReportTab = "chart" | "trial" | "bs" | "is";
@@ -127,6 +128,7 @@ export function ReportsView(): JSX.Element {
 
   const trialDebitTotal = sumBy(trial, "debit");
   const trialCreditTotal = sumBy(trial, "credit");
+  const hasEntries = entries.length > 0;
 
   return (
     <div class="rpt-page">
@@ -173,7 +175,12 @@ export function ReportsView(): JSX.Element {
       </div>
 
       <div key={reportTab} class={paneEnterClass(enterDir)}>
-        {reportTab === "chart" && (
+        {!hasEntries && (
+          <div class="rpt-section">
+            <FirstTransactionEmptyState />
+          </div>
+        )}
+        {hasEntries && reportTab === "chart" && (
           <div class="rpt-stack">
             <div class="rpt-section">
               <h3 class="rpt-section-title">収支の推移</h3>
@@ -193,7 +200,7 @@ export function ReportsView(): JSX.Element {
           </div>
         )}
 
-        {reportTab === "trial" && (
+        {hasEntries && reportTab === "trial" && (
           <div class="rpt-section">
             <h3 class="rpt-section-title">試算表</h3>
             {trial.length === 0 ? (
@@ -235,7 +242,7 @@ export function ReportsView(): JSX.Element {
           </div>
         )}
 
-        {reportTab === "bs" && (
+        {hasEntries && reportTab === "bs" && (
           <div>
             <p class="rpt-asof">期末時点: {asOf}</p>
             <div class="bs-columns">
@@ -313,7 +320,7 @@ export function ReportsView(): JSX.Element {
           </div>
         )}
 
-        {reportTab === "is" && (
+        {hasEntries && reportTab === "is" && (
           <div class="rpt-stack">
             <div class="rpt-section">
               <h3 class="rpt-section-title">収益</h3>
