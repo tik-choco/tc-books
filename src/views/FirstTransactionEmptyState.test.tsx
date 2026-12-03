@@ -3,6 +3,7 @@ import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { buildQuickEntry, todayYmd } from "../lib/journal";
 import { upsertEntry } from "../lib/store";
+import { JournalView } from "./JournalView";
 import { LedgerView } from "./LedgerView";
 import { ReportsView } from "./ReportsView";
 
@@ -24,6 +25,7 @@ afterEach(() => {
 const guidance = "家計簿で最初の支出か収入を追加してください。";
 
 it.each([
+  { name: "仕訳帳", View: JournalView },
   { name: "元帳", View: LedgerView },
   ...["収支グラフ", "試算表", "貸借対照表", "損益計算書"].map((name) => ({
     name,

@@ -9,6 +9,7 @@ import { deleteEntry, loadEntries, subscribeBooks } from "../lib/store";
 import { accountById } from "../lib/accounts";
 import { todayYmd } from "../lib/journal";
 import { EntryEditor } from "../components/EntryEditor";
+import { FirstTransactionEmptyState } from "../components/FirstTransactionEmptyState";
 import { ReceiptImportButton } from "../components/ReceiptImport";
 import "../styles/journal.css";
 
@@ -112,22 +113,13 @@ export function JournalView(): JSX.Element {
           </div>
         </div>
 
-        {filtered.length === 0 ? (
+        {entries.length === 0 ? (
+          <FirstTransactionEmptyState />
+        ) : filtered.length === 0 ? (
           <div class="jv-empty">
             <NotebookPen size={28} />
-            {entries.length === 0 ? (
-              <>
-                <p class="jv-empty-title">まだ仕訳がありません</p>
-                <p class="jv-empty-sub">
-                  領収書の読み取りか、上の「新規仕訳」から始めましょう。
-                </p>
-              </>
-            ) : (
-              <>
-                <p class="jv-empty-title">条件に一致する仕訳がありません</p>
-                <p class="jv-empty-sub">月や検索キーワードを変えてお試しください。</p>
-              </>
-            )}
+            <p class="jv-empty-title">条件に一致する仕訳がありません</p>
+            <p class="jv-empty-sub">月や検索キーワードを変えてお試しください。</p>
           </div>
         ) : (
           <div class="jv-table-wrap">
