@@ -10,7 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@tik-choco/mistai": "github:tik-choco-lab/mistai",
+    "@tik-choco/mistai": "0.10.5",
     "@tik-choco/mistlib": "0.7.1",
     "@tik-choco/mistlib-mcp": "0.2.0",
     "@tik-choco/mistlib-web": "0.3.0",
