@@ -36,7 +36,9 @@ You can change the display language in **Settings**.
 2. On **家計簿** (Household Book), choose **支出** (Expense) or **収入** (Income). Enter an amount in whole yen, select a category and a payment or receiving account, and check the date.
 3. Click **追加** (Add), then open **仕訳帳** (Journal) to review the entry.
 
-## Connect an MCP client
+## Connect through mistl
+
+An approved connection can list books and accounts and retrieve trial balances and income statements.
 
 1. Start the local gateway with `mistl daemon start`. If its network is off, run `mistl network on`.
 2. In tc-books, open **Settings → AI Settings → MCP** and click **Enable MCP**. Run `mistl mcp pair` and enter the one-time code in tc-books. To allow journal additions, use `mistl mcp pair --write` instead. Review and approve the site origin and the `tc-books` tool list in the terminal.

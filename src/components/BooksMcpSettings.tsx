@@ -5,19 +5,22 @@ import { currentBooksMcp, disableBooksMcp, enableBooksMcp } from "../lib/mcpProv
 
 const labels = {
   ja: {
-    description: "有効にすると、承認済みの接続先が帳簿とレポートを読み取れます。仕訳の追加は毎回確認します。",
+    description: "mistl とペアリングして承認すると、接続先が帳簿、残高、レポートを読み取れます。仕訳の追加は毎回確認します。",
+    pairingHint: "mistl mcp pair に表示されたワンタイムコードを入力してください。",
     enable: "MCP を有効にする", disable: "MCP を無効にする", code: "ワンタイムコード",
     pair: "ペアリング", unpair: "ペアリングを解除", failed: "MCP の操作に失敗しました。",
     unpaired: "ペアリング待ち", connecting: "接続中", connected: "接続済み", error: "接続エラー",
   },
   en: {
-    description: "Enable MCP to let an approved connection read books and reports. Each journal entry requires your confirmation.",
+    description: "Pair with mistl and approve the connection to share books, balances, and reports. Each journal entry requires your confirmation.",
+    pairingHint: "Enter the one-time code shown by mistl mcp pair.",
     enable: "Enable MCP", disable: "Disable MCP", code: "One-time code",
     pair: "Pair", unpair: "Forget pairing", failed: "The MCP operation failed.",
     unpaired: "Waiting for pairing", connecting: "Connecting", connected: "Connected", error: "Connection error",
   },
   "zh-CN": {
-    description: "启用 MCP 后，获准的连接可以读取账簿和报表。每次添加分录都需要您确认。",
+    description: "与 mistl 配对并批准连接后，客户端可以读取账簿、余额和报表。每次添加分录都需要您确认。",
+    pairingHint: "请输入 mistl mcp pair 显示的一次性配对码。",
     enable: "启用 MCP", disable: "停用 MCP", code: "一次性配对码",
     pair: "配对", unpair: "解除配对", failed: "MCP 操作失败。",
     unpaired: "等待配对", connecting: "正在连接", connected: "已连接", error: "连接错误",
@@ -57,7 +60,7 @@ export function BooksMcpSettings() {
       {provider ? (
         <>
           <p role="status">{copy[status.state]} {status.fingerprint && <code>{status.fingerprint}</code>}</p>
-          {(!status.fingerprint || status.state === "error") && (
+          {!status.fingerprint && status.state !== "connecting" && (
             <form onSubmit={event => {
               event.preventDefault();
               if (busy || !code.trim()) return;
@@ -66,15 +69,20 @@ export function BooksMcpSettings() {
                 setCode("");
               });
             }}>
+              <p class="settings-field-hint" id="books-mcp-pairing-hint">{copy.pairingHint}</p>
               <label class="settings-field">
                 {copy.code}
                 <input type="password" autoComplete="off" value={code} disabled={busy}
+                  aria-describedby="books-mcp-pairing-hint"
                   onInput={event => setCode(event.currentTarget.value)} />
               </label>
               <button type="submit" disabled={busy || !code.trim()}>{copy.pair}</button>
             </form>
           )}
-          <button type="button" disabled={busy} onClick={() => void run(() => provider.unpair())}>{copy.unpair}</button>
+          <button type="button" disabled={busy} onClick={() => void run(async () => {
+            await provider.unpair();
+            setCode("");
+          })}>{copy.unpair}</button>
           <button type="button" disabled={busy} onClick={() => void run(async () => {
             const stopping = disableBooksMcp();
             setProvider(undefined);
