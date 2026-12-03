@@ -36,7 +36,7 @@ You can change the display language in **Settings**.
 2. In **Household Book**, choose **Expense** or **Income** under **Quick Entry**. Enter an **Amount** in whole yen, select a **Category** and a **Payment method** or **Receiving account**, and check the **Date**.
 3. Click **Add**, then open **Journal** to review the entry.
 
-## Connect through mistl
+## Connect an MCP client through mistl
 
 An approved connection can list books and accounts and retrieve trial balances and income statements.
 
