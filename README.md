@@ -39,10 +39,12 @@ You can change the display language in **Settings**.
 ## Troubleshooting
 
 - **Installation fails while fetching a dependency** — Check that npm can reach the registry and that Git can fetch the GitHub dependency.
-- **The page is blank when opened from disk** — Open the local server address in your browser. The build expects to be served over HTTP.
+- **Installation or build reports an unsupported Node.js version** — Run `node -v`. Switch to Node.js 22.12 or later in the 22.x series, then retry.
+- **The page is blank when opening the build directly** — Run `npm run preview` after building and open the local HTTP address it prints.
 - **「金額を入力してください」 (Enter an amount)** — Enter a positive whole-yen amount in the quick-entry form.
 - **Receipt recognition is unavailable** — Check the connection settings for receipt recognition or enter the receipt details manually.
-- **Your books appear empty** — Reopen the same browser profile and address, including the original port. Each origin has its own browser storage.
+- **Your books appear empty in another browser or at another address** — Bookkeeping records are stored in `localStorage` for each browser profile and origin. Reopen the original browser profile and site address, including the protocol and port.
+- **An encrypted backup will not restore** — In **Settings → Backup**, check that you are using the vault code from the original backup. Check that the backup storage provider is online and reachable, then retry the restore.
 
 ## License and links
 
