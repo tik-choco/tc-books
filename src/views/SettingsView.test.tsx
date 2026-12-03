@@ -48,11 +48,24 @@ it("switches the display language immediately and remembers the selection", () =
     const picker = root.querySelector<HTMLSelectElement>(".settings-inner > label select")!;
     expect([...picker.options].map((option) => option.textContent)).toEqual(["日本語", "English", "简体中文"]);
 
-    act(() => {
-      picker.value = "zh-CN";
-      picker.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(root.querySelector("h1")?.textContent).toContain("设置");
+    for (const [locale, title, language, ai, ledgers, backup, onboarding] of [
+      ["en", "Settings", "Display language", "AI settings", "Ledgers", "Backup", "Getting started"],
+      ["zh-CN", "设置", "界面语言", "AI 设置", "账簿", "备份", "入门"],
+    ]) {
+      act(() => {
+        picker.value = locale;
+        picker.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(root.querySelector("h1")?.textContent?.trim()).toBe(title);
+      expect(picker.closest("label")?.querySelector("span")?.textContent).toBe(language);
+
+      for (const [tab, heading] of [["ai", ai], ["books", ledgers], ["backup", backup], ["onboarding", onboarding]]) {
+        const button = root.querySelector<HTMLButtonElement>(`#settings-tab-${tab}`)!;
+        expect(button.textContent?.trim()).toBe(heading);
+        act(() => button.click());
+        expect(root.querySelector("[role=tabpanel] h2")?.textContent?.trim()).toBe(heading);
+      }
+    }
     expect(document.documentElement.lang).toBe("zh-CN");
 
     act(() => render(null, root));

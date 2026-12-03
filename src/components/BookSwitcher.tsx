@@ -7,14 +7,8 @@ import type { JSX } from "preact";
 import { BookOpenText, Check, ChevronDown, Plus, X } from "lucide-preact";
 import type { Book, BookKind } from "../types";
 import { createBook, getActiveBookId, loadBooks, setActiveBook, subscribeBooks } from "../lib/store";
+import { settingsMessages } from "../lib/locale";
 import "../styles/bookSwitcher.css";
-
-/** 帳簿種別の表示ラベル。SettingsView の「帳簿」タブとも共有する。 */
-export const BOOK_KIND_LABEL: Record<BookKind, string> = {
-  household: "家庭用",
-  circle: "サークル用",
-  business: "会社・事業用",
-};
 
 export const BOOK_KIND_ORDER: BookKind[] = ["household", "circle", "business"];
 
@@ -129,7 +123,7 @@ export function BookSwitcher(): JSX.Element {
                 <select value={newKind} onChange={(e) => setNewKind(e.currentTarget.value as BookKind)}>
                   {BOOK_KIND_ORDER.map((kind) => (
                     <option key={kind} value={kind}>
-                      {BOOK_KIND_LABEL[kind]}
+                      {settingsMessages.ja[kind]}
                     </option>
                   ))}
                 </select>

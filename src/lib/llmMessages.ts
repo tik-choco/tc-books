@@ -40,8 +40,8 @@ export const AI_MESSAGES: Record<LlmSettingsLocale, Record<keyof typeof en, stri
   },
 };
 
-export function getAiLocale(): LlmSettingsLocale {
-  let locale = typeof document === "undefined" ? "ja" : document.documentElement.lang || navigator.language;
+export function getAiLocale(fallback?: LlmSettingsLocale): LlmSettingsLocale {
+  let locale = fallback ?? (typeof document === "undefined" ? "ja" : document.documentElement.lang || navigator.language);
   try { locale = localStorage.getItem("tc-books:ai-locale") || locale; } catch { /* Storage is optional. */ }
   return locale === "zh-TW" || locale === "zh-HK" ? "zh-TW" : locale.startsWith("zh") ? "zh-CN" : locale.startsWith("en") ? "en" : "ja";
 }

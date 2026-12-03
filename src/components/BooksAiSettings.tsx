@@ -2,14 +2,16 @@ import { useState } from "preact/hooks";
 import { LlmSettings, type LlmSettingsLocale } from "@tik-choco/mistai/preact";
 import { localSettingsAdapter } from "../lib/llmSettings";
 import { AI_MESSAGES, getAiLocale } from "../lib/llmMessages";
+import { useLocale } from "../lib/locale";
 import "../styles/ai-settings.css";
 
 export function BooksAiSettings({ initialTab = "connection", setupLocale }: {
   initialTab?: "connection" | "tasks" | "sharing";
   setupLocale?: LlmSettingsLocale;
 }) {
-  const [aiLocale, setLocale] = useState(getAiLocale);
-  const locale = setupLocale ?? aiLocale;
+  const appLocale = useLocale();
+  const [selectedLocale, setLocale] = useState<LlmSettingsLocale>();
+  const locale = setupLocale ?? selectedLocale ?? getAiLocale(appLocale);
   const t = AI_MESSAGES[locale];
   return <LlmSettings
     title={t.aiSettings}

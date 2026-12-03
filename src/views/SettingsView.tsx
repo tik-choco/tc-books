@@ -12,17 +12,17 @@ import {
   Trash2,
   X,
 } from "lucide-preact";
-import { LOCALE_OPTIONS, setLocale, useLocale } from "../lib/locale";
+import { type Locale, LOCALE_OPTIONS, setLocale, settingsMessages, useLocale } from "../lib/locale";
 import { messages } from "../lib/messages";
 import { requestOnboarding } from "../lib/onboarding";
 import { paneEnterClass, useEnterDirection } from "../hooks/useEnterDirection";
 import { BooksAiSettings } from "../components/BooksAiSettings";
 import { BooksMcpSettings } from "../components/BooksMcpSettings";
 import { JoinLedgerForm, LedgerSharing } from "../components/LedgerSharing";
-import { AI_MESSAGES, getAiLocale } from "../lib/llmMessages";
+import { AI_MESSAGES } from "../lib/llmMessages";
 import { createBook, deleteBook, getActiveBookId, JOINED_BOOK_EPOCH, loadBooks, renameBook, setActiveBook, subscribeBooks, updateBookKind } from "../lib/store";
 import type { Book, BookKind } from "../types";
-import { BOOK_KIND_LABEL, BOOK_KIND_ORDER } from "../components/BookSwitcher";
+import { BOOK_KIND_ORDER } from "../components/BookSwitcher";
 import { VaultPanel } from "@tik-choco/mistvault/preact";
 import { vaultMessage } from "@tik-choco/mistvault";
 import type { VaultController } from "@tik-choco/mistvault";
@@ -48,10 +48,10 @@ function hasPublishedBackup(): boolean {
   }
 }
 
-function formatBookDate(iso: string): string {
+function formatBookDate(iso: string, locale: Locale): string {
   const d = new Date(iso);
   if (iso === JOINED_BOOK_EPOCH || Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("ja-JP");
+  return d.toLocaleDateString(locale);
 }
 
 // ----- Settings tabs -------------------------------------------------------
@@ -60,11 +60,11 @@ function formatBookDate(iso: string): string {
 
 type SettingsTabId = "books" | "ai" | "backup" | "onboarding";
 
-const SETTINGS_TABS: Array<{ id: SettingsTabId; label: string; icon: typeof Plug }> = [
-  { id: "books", label: "帳簿", icon: BookOpenText },
-  { id: "ai", label: AI_MESSAGES.ja.aiSettings, icon: Plug },
-  { id: "backup", label: "バックアップ", icon: Cloud },
-  { id: "onboarding", label: "はじめに", icon: Sparkles },
+const SETTINGS_TABS: Array<{ id: SettingsTabId; icon: typeof Plug }> = [
+  { id: "books", icon: BookOpenText },
+  { id: "ai", icon: Plug },
+  { id: "backup", icon: Cloud },
+  { id: "onboarding", icon: Sparkles },
 ];
 
 const SETTINGS_TAB_ORDER: SettingsTabId[] = SETTINGS_TABS.map((tab) => tab.id);
@@ -97,6 +97,13 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
 }): JSX.Element {
   const appLocale = useLocale();
   const t = messages[appLocale];
+  const copy = settingsMessages[appLocale];
+  const tabLabels = {
+    books: copy.books,
+    ai: AI_MESSAGES[appLocale].aiSettings,
+    backup: t.backup,
+    onboarding: copy.onboarding,
+  };
   const ledgers = getLedgerVaults();
   const scopeManager = ledgers.manager;
   const [, setScopeRevision] = useState(0);
@@ -106,13 +113,6 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
     update();
     return unsubscribe;
   }, [ledgers]);
-  const [locale, setAiLocale] = useState(getAiLocale);
-  useEffect(() => {
-    const update = () => setAiLocale(getAiLocale());
-    update();
-    window.addEventListener("tc-books:ai-locale-change", update);
-    return () => window.removeEventListener("tc-books:ai-locale-change", update);
-  }, [appLocale]);
   const [activeTab, setActiveTabState] = useState<SettingsTabId>(() => pendingVaultCode ? "backup" : loadSettingsTab());
   useEffect(() => { if (pendingVaultCode) setActiveTabState("backup"); }, [pendingVaultCode]);
   function setActiveTab(tab: SettingsTabId): void {
@@ -172,7 +172,7 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
   function handleChangeBookKind(book: Book, nextKind: BookKind) {
     if (nextKind === book.kind) return;
     const ok = confirm(
-      `帳簿「${book.name}」の種別を「${BOOK_KIND_LABEL[nextKind]}」に変更しますか?\nクイック入力などの科目候補が新しい種別のものに変わります。過去の仕訳はそのまま残ります。`,
+      copy.changeKind.replace(/\{name\}|\{kind\}/g, (token) => token === "{name}" ? book.name : copy[nextKind]),
     );
     if (!ok) {
       // selectはbook.kindを value とする制御コンポーネントだが、ブラウザは
@@ -186,9 +186,7 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
 
   function handleDeleteBook(book: Book) {
     if (books.length <= 1 || !ledgers.canRemove(book.roomId)) return;
-    const ok = confirm(
-      `帳簿「${book.name}」を削除しますか?\nこの帳簿の仕訳・勘定科目もすべて削除され、元に戻せません。`,
-    );
+    const ok = confirm(copy.deleteBook.replace("{name}", () => book.name));
     if (!ok) return;
     if (editingBookId === book.id) cancelRenameBook();
     deleteBook(book.id);
@@ -224,7 +222,7 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
           </select>
         </label>
 
-        <div class="settings-tabs" role="tablist" aria-label="設定タブ">
+        <div class="settings-tabs" role="tablist" aria-label={copy.tabs}>
           {SETTINGS_TABS.map((tab) => {
             const Icon = tab.icon;
             const selected = activeTab === tab.id;
@@ -239,7 +237,7 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                 class={`settings-tab${selected ? " settings-tab--active" : ""}`}
                 onClick={() => setActiveTab(tab.id)}
               >
-                <Icon size={15} /> {tab.id === "ai" ? AI_MESSAGES[locale].aiSettings : tab.label}
+                <Icon size={15} /> {tabLabels[tab.id]}
               </button>
             );
           })}
@@ -256,7 +254,7 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
             >
               <div class="settings-heading-row">
                 <h2 class="settings-heading">
-                  <BookOpenText size={16} /> 帳簿
+                  <BookOpenText size={16} /> {copy.books}
                 </h2>
                 <button
                   type="button"
@@ -268,37 +266,37 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                   }}
                 >
                   {creatingBook ? <X size={15} /> : <Plus size={15} />}
-                  {creatingBook ? "閉じる" : "新しい帳簿を作成"}
+                  {creatingBook ? t.close : copy.newBook}
                 </button>
               </div>
               <p class="settings-hint">
-                帳簿ごとに仕訳・勘定科目が独立して管理されます。ヘッダーの帳簿名からいつでも切り替えられます。
+                {copy.booksHint}
               </p>
 
               {creatingBook ? (
                 <form class="settings-card" onSubmit={submitCreateBook}>
                   <label class="settings-field">
-                    <span>帳簿名</span>
+                    <span>{copy.bookName}</span>
                     <input
                       value={newBookName}
-                      placeholder="例: 〇〇サークル"
+                      placeholder={copy.bookNameExample}
                       onInput={(e) => setNewBookName(e.currentTarget.value)}
                       autoFocus
                     />
                   </label>
                   <label class="settings-field">
-                    <span>種別</span>
+                    <span>{copy.bookKind}</span>
                     <select value={newBookKind} onChange={(e) => setNewBookKind(e.currentTarget.value as BookKind)}>
                       {BOOK_KIND_ORDER.map((kind) => (
                         <option key={kind} value={kind}>
-                          {BOOK_KIND_LABEL[kind]}
+                          {copy[kind]}
                         </option>
                       ))}
                     </select>
                   </label>
                   <div style="display:flex;justify-content:flex-end;">
                     <button type="submit" class="settings-btn settings-btn-ghost" disabled={!newBookName.trim()}>
-                      <Plus size={15} /> 作成して切り替え
+                      <Plus size={15} /> {copy.createAndSwitch}
                     </button>
                   </div>
                 </form>
@@ -318,8 +316,8 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                         <button
                           type="submit"
                           class="settings-icon-btn"
-                          title="保存"
-                          aria-label="保存"
+                          title={t.save}
+                          aria-label={t.save}
                           disabled={!editingBookName.trim()}
                         >
                           <Check size={14} />
@@ -327,8 +325,8 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                         <button
                           type="button"
                           class="settings-icon-btn"
-                          title="キャンセル"
-                          aria-label="キャンセル"
+                          title={t.cancel}
+                          aria-label={t.cancel}
                           onClick={cancelRenameBook}
                         >
                           <X size={14} />
@@ -337,12 +335,12 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                     ) : (
                       <div class="settings-card-head">
                         <span class="settings-card-label">{book.name}</span>
-                        {book.id === activeBookId ? <span class="settings-badge">使用中</span> : null}
+                        {book.id === activeBookId ? <span class="settings-badge">{copy.active}</span> : null}
                         <button
                           type="button"
                           class="settings-icon-btn"
-                          title="名前を変更"
-                          aria-label="名前を変更"
+                          title={copy.rename}
+                          aria-label={copy.rename}
                           onClick={() => startRenameBook(book)}
                         >
                           <Pencil size={14} />
@@ -350,8 +348,8 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                         <button
                           type="button"
                           class="settings-icon-btn"
-                          title={books.length <= 1 ? "最後の1冊は削除できません" : "削除"}
-                          aria-label="削除"
+                          title={books.length <= 1 ? copy.lastBook : t.delete}
+                          aria-label={t.delete}
                           disabled={books.length <= 1 || !ledgers.canRemove(book.roomId)}
                           aria-describedby={!ledgers.canRemove(book.roomId) ? `restore-${book.id}` : undefined}
                           onClick={() => handleDeleteBook(book)}
@@ -361,7 +359,7 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                       </div>
                     )}
                     <div class="settings-field-hint settings-book-kind-row">
-                      <span>種別:</span>
+                      <span>{copy.bookKind}</span>
                       <select
                         class="settings-book-kind-select"
                         value={book.kind}
@@ -369,16 +367,16 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                       >
                         {BOOK_KIND_ORDER.map((kind) => (
                           <option key={kind} value={kind}>
-                            {BOOK_KIND_LABEL[kind]}
+                            {copy[kind]}
                           </option>
                         ))}
                       </select>
-                      <span>・ 作成日: {formatBookDate(book.createdAt)}</span>
+                      <span>{copy.createdAt.replace("{date}", formatBookDate(book.createdAt, appLocale))}</span>
                     </div>
                     <LedgerSharing key={book.roomId} book={book} locale={appLocale} vault={scopeManager.get(book.roomId)} canRemove={ledgers.canRemove(book.roomId)} />
                   </div>
                 ))}
-                {books.length === 0 ? <p class="settings-empty">帳簿がありません。</p> : null}
+                {books.length === 0 ? <p class="settings-empty">{copy.noBooks}</p> : null}
               </div>
               <JoinLedgerForm locale={appLocale} />
             </section>
@@ -400,25 +398,25 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
               aria-labelledby="settings-tab-backup"
             >
               <h2 class="settings-heading">
-                <Cloud size={16} /> バックアップ
+                <Cloud size={16} /> {t.backup}
               </h2>
-              <p class="settings-hint">tc-storageへ自動バックアップ（暗号化）が有効です。仕訳や科目を変更すると自動的に反映されます。</p>
+              <p class="settings-hint">{copy.backupHint}</p>
               <p class="settings-hint" role="status">
-                {backupPublished ? "最終発行: 済み" : "最終発行: 未発行（起動後しばらくすると自動で発行されます）"}
+                {backupPublished ? copy.backupPublished : copy.backupPending}
               </p>
               <div class="settings-vault">
                 {pendingVaultCode && (
-                  <div class="settings-vault-confirm" role="group" aria-label={vaultMessage(locale, "confirm")}>
-                    <p>{vaultMessage(locale, "confirmation")}</p>
+                  <div class="settings-vault-confirm" role="group" aria-label={vaultMessage(appLocale, "confirm")}>
+                    <p>{vaultMessage(appLocale, "confirmation")}</p>
                     <div class="mv-row">
                       <button type="button" class="settings-btn settings-btn-ghost" onClick={() => {
                         if (vault.importCode(pendingVaultCode)) onVaultLinkHandled();
-                      }}>{vaultMessage(locale, "confirm")}</button>
-                      <button type="button" class="settings-btn settings-btn-ghost" onClick={onVaultLinkHandled}>{vaultMessage(locale, "cancel")}</button>
+                      }}>{vaultMessage(appLocale, "confirm")}</button>
+                      <button type="button" class="settings-btn settings-btn-ghost" onClick={onVaultLinkHandled}>{vaultMessage(appLocale, "cancel")}</button>
                     </div>
                   </div>
                 )}
-                <VaultPanel controller={vault} locale={locale} appName="TC Books" extraRooms={scopeManager.rooms()} />
+                <VaultPanel controller={vault} locale={appLocale} appName="TC Books" extraRooms={scopeManager.rooms()} />
               </div>
             </section>
           ) : null}
@@ -432,11 +430,11 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
               aria-labelledby="settings-tab-onboarding"
             >
               <h2 class="settings-heading">
-                <Sparkles size={16} /> はじめに
+                <Sparkles size={16} /> {copy.onboarding}
               </h2>
-              <p class="settings-hint">初回起動時のセットアップガイドをもう一度表示できます。</p>
+              <p class="settings-hint">{copy.onboardingHint}</p>
               <button type="button" class="settings-btn settings-btn-ghost" onClick={requestOnboarding}>
-                <Sparkles size={15} /> セットアップガイドを表示
+                <Sparkles size={15} /> {copy.showGuide}
               </button>
             </section>
           ) : null}

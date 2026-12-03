@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import type { BookKind } from "../types";
 import { standardAccountsFor } from "./accounts";
 import { AI_MESSAGES } from "./llmMessages";
-import { resolveLocale } from "./locale";
+import { resolveLocale, settingsMessages } from "./locale";
 import { accountLabels, messages } from "./messages";
 import { booksMcpLabels } from "../components/BooksMcpSettings";
 import { quickEntryMessages } from "../views/quickEntryValidation";
@@ -24,6 +24,7 @@ it.each([
 
 it.each([
   ["messages", messages],
+  ["Settings messages", settingsMessages],
   ["quick entry messages", quickEntryMessages],
   ["AI messages", AI_MESSAGES],
   ["Books MCP settings labels", booksMcpLabels],

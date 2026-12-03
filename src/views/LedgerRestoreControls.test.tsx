@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { MemoryProvider } from "@tik-choco/mistvault/testing";
 import { LEDGER_MESSAGES } from "../lib/ledgerMessages";
 import { getLocale } from "../lib/locale";
+import { messages } from "../lib/messages";
 import { createBook, loadBooks, setBookSharing } from "../lib/store";
 import * as vaults from "../lib/vault";
 import { createLedgerVaults } from "../lib/vault/scopeManager";
@@ -20,10 +21,11 @@ it("guards Stop sharing and Delete until the first restore finishes, including o
   const shared = loadBooks().find(b => b.id === book.id)!;
   let stop = ledgers.start();
   const host = document.createElement("div");
-  const t = LEDGER_MESSAGES[getLocale()];
+  const locale = getLocale();
+  const t = LEDGER_MESSAGES[locale];
   const controls = () => {
     const card = [...host.querySelectorAll(".settings-card")].find(c => c.querySelector(".settings-card-label")?.textContent === book.name)!;
-    return [card.querySelector<HTMLButtonElement>('button[aria-label="削除"]')!,
+    return [card.querySelector<HTMLButtonElement>(`button[aria-label="${messages[locale].delete}"]`)!,
       [...card.querySelectorAll("button")].find(b => b.textContent.includes(t.stop))!];
   };
   const disabled = () => controls().map(button => button.disabled);
