@@ -17,13 +17,13 @@ import {
   TrendingUp,
 } from "lucide-preact";
 import type { Account, JournalEntry } from "../types";
-import { getActiveBook, loadEntries, subscribeBooks, upsertEntry } from "../lib/store";
+import { loadEntries, subscribeBooks, upsertEntry } from "../lib/store";
 import {
   accountById,
   paymentMethods,
   quickExpenseCategories,
   quickIncomeCategories,
-  standardAccountsFor,
+  accountDisplayName,
 } from "../lib/accounts";
 import { buildQuickEntry, entryDebitTotal, todayYmd, validateEntry } from "../lib/journal";
 import type { QuickEntryInput } from "../lib/journal";
@@ -32,7 +32,7 @@ import { ReceiptImportButton } from "../components/ReceiptImport";
 import { suggestEntry } from "../lib/suggest";
 import type { SuggestAccountOption } from "../lib/suggest";
 import { useLocale } from "../lib/locale";
-import { messages, quickAccountLabels } from "../lib/messages";
+import { messages } from "../lib/messages";
 import { parseQuickAmount, quickEntryMessages, type QuickField } from "./quickEntryValidation";
 import "../styles/home.css";
 
@@ -108,12 +108,8 @@ export function HomeView(): JSX.Element {
     detail?: string;
   } | null>(null);
 
-  const standardAccounts = standardAccountsFor(getActiveBook().kind);
-
-  function quickAccountName(account: Account) {
-    return locale === "ja" || !standardAccounts.includes(account)
-      ? account.name
-      : quickAccountLabels[account.id]?.[locale] ?? account.name;
+  function quickAccountName(account: Account): string {
+    return accountDisplayName(account, locale);
   }
 
   const categories = kind === "expense" ? quickExpenseCategories() : quickIncomeCategories();

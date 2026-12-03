@@ -7,7 +7,7 @@ import type { JSX } from "preact";
 import { Archive, ArchiveRestore, BookOpenText, Pencil, Plus, X } from "lucide-preact";
 import type { Account, AccountType, DateRange, JournalEntry, JournalLine } from "../types";
 import { loadEntries, subscribeBooks, upsertCustomAccount } from "../lib/store";
-import { accountById, allAccounts } from "../lib/accounts";
+import { accountById, accountDisplayName, allAccounts } from "../lib/accounts";
 import { todayYmd } from "../lib/journal";
 import { ledgerRows, monthRange } from "../lib/reports";
 import { FirstTransactionEmptyState } from "../components/FirstTransactionEmptyState";
@@ -18,13 +18,13 @@ import "../styles/reports.css";
 type LedgerPeriodKind = "all" | "month";
 
 const TYPE_ORDER: AccountType[] = ["asset", "liability", "equity", "revenue", "expense"];
-const TYPE_LABELS: Record<AccountType, string> = {
-  asset: "資産",
-  liability: "負債",
-  equity: "純資産",
-  revenue: "収益",
-  expense: "費用",
-};
+const TYPE_LABELS = {
+  asset: "assets",
+  liability: "liabilities",
+  equity: "equity",
+  revenue: "revenue",
+  expense: "expenses",
+} as const satisfies Record<AccountType, keyof typeof messages.ja>;
 const DEFAULT_CODE_BASE: Record<AccountType, number> = {
   asset: 100,
   liability: 200,
@@ -50,16 +50,18 @@ function suggestCode(type: AccountType, accounts: Account[]): string {
   return String(DEFAULT_CODE_BASE[type] + 1);
 }
 
-function counterpartLabel(entry: JournalEntry, line: JournalLine): string {
-  const others = entry.lines.filter((l) => l !== line);
-  const ids = [...new Set(others.map((l) => l.accountId))];
-  if (ids.length === 0) return "-";
-  if (ids.length === 1) return accountById(ids[0])?.name ?? "-";
-  return "諸口";
-}
-
 export function LedgerView(): JSX.Element {
-  const t = messages[useLocale()];
+  const locale = useLocale();
+  const t = messages[locale];
+
+  function counterpartLabel(entry: JournalEntry, line: JournalLine): string {
+    const others = entry.lines.filter((other) => other !== line);
+    const ids = [...new Set(others.map((other) => other.accountId))];
+    if (ids.length > 1) return t.multipleAccounts;
+    const account = ids.length === 1 ? accountById(ids[0]) : undefined;
+    return account ? accountDisplayName(account, locale) : "-";
+  }
+
   const [entries, setEntries] = useState<JournalEntry[]>(() => loadEntries());
   useEffect(() => subscribeBooks(() => setEntries(loadEntries())), []);
 
@@ -180,14 +182,14 @@ export function LedgerView(): JSX.Element {
           <h2>{t.accounts}</h2>
           <button class="btn btn-ghost btn-small" onClick={() => (formOpen ? closeForm() : openAddForm())}>
             {formOpen ? <X size={14} /> : <Plus size={14} />}
-            {formOpen ? "閉じる" : "科目を追加"}
+            {formOpen ? t.close : t.addAccount}
           </button>
         </div>
 
         {formOpen && (
           <form class="ledger-add-form" onSubmit={submitForm}>
             <label class="field">
-              <span>名前</span>
+              <span>{t.name}</span>
               <input
                 type="text"
                 value={formName}
@@ -196,7 +198,7 @@ export function LedgerView(): JSX.Element {
               />
             </label>
             <label class="field">
-              <span>タイプ</span>
+              <span>{t.type}</span>
               <select
                 value={formType}
                 onChange={(e) => {
@@ -205,15 +207,15 @@ export function LedgerView(): JSX.Element {
                   if (!editingId) setFormCode(suggestCode(t, accounts));
                 }}
               >
-                {TYPE_ORDER.map((t) => (
-                  <option key={t} value={t}>
-                    {TYPE_LABELS[t]}
+                {TYPE_ORDER.map((type) => (
+                  <option key={type} value={type}>
+                    {t[TYPE_LABELS[type]]}
                   </option>
                 ))}
               </select>
             </label>
             <label class="field">
-              <span>科目コード</span>
+              <span>{t.accountCode}</span>
               <input
                 type="text"
                 value={formCode}
@@ -223,10 +225,10 @@ export function LedgerView(): JSX.Element {
             </label>
             <div class="ledger-form-actions">
               <button type="button" class="btn btn-small" onClick={closeForm}>
-                キャンセル
+                {t.cancel}
               </button>
               <button type="submit" class="btn btn-primary btn-small">
-                {editingId ? "保存" : "追加"}
+                {editingId ? t.save : t.add}
               </button>
             </div>
           </form>
@@ -237,7 +239,7 @@ export function LedgerView(): JSX.Element {
           if (list.length === 0) return null;
           return (
             <div class="ledger-account-group" key={type}>
-              <h3 class="ledger-account-group-title">{TYPE_LABELS[type]}</h3>
+              <h3 class="ledger-account-group-title">{t[TYPE_LABELS[type]]}</h3>
               <ul class="ledger-account-list">
                 {list.map((acc) => (
                   <li key={acc.id}>
@@ -247,19 +249,19 @@ export function LedgerView(): JSX.Element {
                       }${acc.archived ? " ledger-account-item--archived" : ""}`}
                       onClick={() => setSelectedId(acc.id)}
                     >
-                      <span class="ledger-account-name">{acc.name}</span>
+                      <span class="ledger-account-name">{accountDisplayName(acc, locale)}</span>
                       <span class="ledger-account-balance num">
                         {formatYen(balances.get(acc.id) ?? 0)}
                       </span>
                     </button>
                     {acc.isCustom && (
                       <div class="ledger-account-actions">
-                        <button class="icon-btn" title="編集" onClick={() => openEditForm(acc)}>
+                        <button class="icon-btn" title={t.edit} onClick={() => openEditForm(acc)}>
                           <Pencil size={13} />
                         </button>
                         <button
                           class="icon-btn"
-                          title={acc.archived ? "復元" : "アーカイブ"}
+                          title={acc.archived ? t.restore : t.archive}
                           onClick={() => toggleArchive(acc)}
                         >
                           {acc.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
@@ -280,9 +282,9 @@ export function LedgerView(): JSX.Element {
         ) : !selectedAccount ? (
           <div class="empty-state">
             <BookOpenText size={40} />
-            <p class="empty-state-title">科目がありません</p>
+            <p class="empty-state-title">{t.noAccounts}</p>
             <p class="empty-state-description">
-              「科目を追加」から勘定科目を作成すると、ここに総勘定元帳が表示されます。
+              {t.addAccountHint}
             </p>
           </div>
         ) : (
@@ -290,11 +292,11 @@ export function LedgerView(): JSX.Element {
             <div class="ledger-main-head">
               <div class="ledger-main-title">
                 <h2>
-                  {selectedAccount.name}
-                  <span style="margin-left:8px">({TYPE_LABELS[selectedAccount.type]})</span>
+                  {accountDisplayName(selectedAccount, locale)}
+                  <span style="margin-left:8px">({t[TYPE_LABELS[selectedAccount.type]]})</span>
                 </h2>
                 <span>
-                  現在残高:{" "}
+                  {t.currentBalance}{" "}
                   <strong class="num ledger-main-balance">
                     {formatYen(balances.get(selectedAccount.id) ?? 0)}
                   </strong>
@@ -305,8 +307,8 @@ export function LedgerView(): JSX.Element {
                   value={periodKind}
                   onChange={(e) => setPeriodKind(e.currentTarget.value as LedgerPeriodKind)}
                 >
-                  <option value="all">全期間</option>
-                  <option value="month">月</option>
+                  <option value="all">{t.allPeriods}</option>
+                  <option value="month">{t.month}</option>
                 </select>
                 {periodKind === "month" && (
                   <select value={monthValue} onChange={(e) => setMonthValue(e.currentTarget.value)}>
@@ -321,18 +323,18 @@ export function LedgerView(): JSX.Element {
             </div>
 
             {rows.length === 0 ? (
-              <p class="rpt-empty">この期間の記帳がありません。</p>
+              <p class="rpt-empty">{t.noLedgerRows}</p>
             ) : (
               <div class="rpt-table-wrap">
                 <table class="rpt-table">
                   <thead>
                     <tr>
-                      <th>日付</th>
-                      <th>摘要</th>
-                      <th>相手科目</th>
-                      <th class="num">借方</th>
-                      <th class="num">貸方</th>
-                      <th class="num">残高</th>
+                      <th>{t.date}</th>
+                      <th>{t.description}</th>
+                      <th>{t.counterpartAccount}</th>
+                      <th class="num">{t.debit}</th>
+                      <th class="num">{t.credit}</th>
+                      <th class="num">{t.balance}</th>
                     </tr>
                   </thead>
                   <tbody>

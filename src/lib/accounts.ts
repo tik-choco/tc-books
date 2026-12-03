@@ -9,6 +9,8 @@
 // their own id.
 
 import type { Account, AccountType, BookKind } from "../types";
+import type { Locale } from "./locale";
+import { accountLabels } from "./messages";
 import { getActiveBook, loadCustomAccounts } from "./store";
 
 const HOUSEHOLD_ACCOUNTS: Account[] = [
@@ -139,6 +141,16 @@ export function standardAccountsFor(kind: BookKind): Account[] {
 }
 
 const ALL_STANDARD_CHARTS: Account[][] = [HOUSEHOLD_ACCOUNTS, CIRCLE_ACCOUNTS, BUSINESS_ACCOUNTS];
+
+export function accountDisplayName(account: Account, locale: Locale): string {
+  if (locale === "ja" || !ALL_STANDARD_CHARTS.some((chart) => chart.includes(account))) {
+    return account.name;
+  }
+  if (account.id === "receivable" && CIRCLE_ACCOUNTS.includes(account)) {
+    return locale === "en" ? "Other receivables" : "其他应收款";
+  }
+  return accountLabels[account.id]?.[locale] ?? account.name;
+}
 
 /** アクティブ帳簿の standardAccountsFor() + loadCustomAccounts()、code昇順 */
 export function allAccounts(book = getActiveBook()): Account[] {

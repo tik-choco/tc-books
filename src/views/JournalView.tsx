@@ -1,37 +1,39 @@
-// 仕訳帳ビュー: 仕訳一覧テーブル + 月/摘要フィルタ + 新規/編集/削除。
-// データは store.ts を直読みし、subscribeBooks で他タブ/OCR取り込み等の変更を
-// 即座に反映する（props無し・自己完結、docs/CONTRACTS.md の Views 節を参照）。
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { NotebookPen, Pencil, Plus, Search, Trash2 } from "lucide-preact";
 import type { EntrySource, JournalEntry } from "../types";
 import { deleteEntry, loadEntries, subscribeBooks } from "../lib/store";
-import { accountById } from "../lib/accounts";
+import { accountById, accountDisplayName } from "../lib/accounts";
 import { todayYmd } from "../lib/journal";
 import { EntryEditor } from "../components/EntryEditor";
 import { FirstTransactionEmptyState } from "../components/FirstTransactionEmptyState";
 import { ReceiptImportButton } from "../components/ReceiptImport";
+import { useLocale } from "../lib/locale";
+import { messages } from "../lib/messages";
 import "../styles/journal.css";
 
-const SOURCE_LABEL: Record<EntrySource, string> = {
-  manual: "手入力",
-  quick: "かんたん",
-  ocr: "OCR",
-  receipt: "領収書",
+const SOURCE_LABEL: Record<EntrySource, keyof typeof messages.ja> = {
+  manual: "sourceManual",
+  quick: "sourceQuick",
+  ocr: "sourceOcr",
+  receipt: "sourceReceipt",
 };
 
 type EditorState = { mode: "new" } | { mode: "edit"; entry: JournalEntry };
 
-function formatMonthLabel(ym: string): string {
-  const [y, m] = ym.split("-");
-  return `${y}年${Number(m)}月`;
-}
-
-function accountName(accountId: string): string {
-  return accountById(accountId)?.name ?? "(不明な科目)";
-}
-
 export function JournalView(): JSX.Element {
+  const locale = useLocale();
+  const t = messages[locale];
+  const monthFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", timeZone: "UTC" }),
+    [locale],
+  );
+
+  function accountName(accountId: string): string {
+    const account = accountById(accountId);
+    return account ? accountDisplayName(account, locale) : t.unknownAccount;
+  }
+
   const [entries, setEntries] = useState<JournalEntry[]>(() => loadEntries());
   const [month, setMonth] = useState("");
   const [search, setSearch] = useState("");
@@ -71,13 +73,13 @@ export function JournalView(): JSX.Element {
   }
 
   function handleDeleteRow(entry: JournalEntry) {
-    const ok = confirm(`この仕訳を削除しますか?\n${entry.date} ${entry.description}`);
+    const ok = confirm(`${t.confirmDeleteEntry}\n${entry.date} ${entry.description}`);
     if (!ok) return;
     deleteEntry(entry.id);
   }
 
   function handleDeleteFromEditor(entry: JournalEntry) {
-    const ok = confirm(`この仕訳を削除しますか?\n${entry.date} ${entry.description}`);
+    const ok = confirm(`${t.confirmDeleteEntry}\n${entry.date} ${entry.description}`);
     if (!ok) return;
     deleteEntry(entry.id);
     closeEditor();
@@ -89,27 +91,30 @@ export function JournalView(): JSX.Element {
         <div class="jv-toolbar">
           <div class="jv-filters">
             <select class="jv-select" value={month} onChange={(e) => setMonth(e.currentTarget.value)}>
-              <option value="">全期間</option>
-              {monthOptions.map((ym) => (
-                <option key={ym} value={ym}>
-                  {formatMonthLabel(ym)}
-                </option>
-              ))}
+              <option value="">{t.allPeriods}</option>
+              {monthOptions.map((ym) => {
+                const date = new Date(`${ym}-01T00:00:00Z`);
+                return (
+                  <option key={ym} value={ym}>
+                    {Number.isNaN(date.getTime()) ? ym : monthFormat.format(date)}
+                  </option>
+                );
+              })}
             </select>
             <label class="jv-search">
               <Search size={14} />
               <input
                 value={search}
-                placeholder="摘要・メモで検索"
+                placeholder={t.searchEntries}
                 onInput={(e) => setSearch(e.currentTarget.value)}
               />
             </label>
           </div>
           <div class="jv-actions">
             <button type="button" class="jv-btn jv-btn-primary" onClick={openNew}>
-              <Plus size={15} /> 新規仕訳
+              <Plus size={15} /> {t.newEntry}
             </button>
-            <ReceiptImportButton />
+            <ReceiptImportButton label={t.importReceipt} />
           </div>
         </div>
 
@@ -118,20 +123,20 @@ export function JournalView(): JSX.Element {
         ) : filtered.length === 0 ? (
           <div class="jv-empty">
             <NotebookPen size={28} />
-            <p class="jv-empty-title">条件に一致する仕訳がありません</p>
-            <p class="jv-empty-sub">月や検索キーワードを変えてお試しください。</p>
+            <p class="jv-empty-title">{t.noMatchingEntries}</p>
+            <p class="jv-empty-sub">{t.changeEntryFilters}</p>
           </div>
         ) : (
           <div class="jv-table-wrap">
             <table class="jv-table">
               <thead>
                 <tr>
-                  <th>日付</th>
-                  <th>摘要</th>
-                  <th>借方科目・金額</th>
-                  <th>貸方科目・金額</th>
-                  <th>出所</th>
-                  <th>操作</th>
+                  <th>{t.date}</th>
+                  <th>{t.description}</th>
+                  <th>{t.debitAccountAmount}</th>
+                  <th>{t.creditAccountAmount}</th>
+                  <th>{t.source}</th>
+                  <th>{t.actions}</th>
                 </tr>
               </thead>
               <tbody>
@@ -142,7 +147,7 @@ export function JournalView(): JSX.Element {
                     <tr key={entry.id}>
                       <td class="jv-date">{entry.date}</td>
                       <td class="jv-desc-cell">
-                        <div class="jv-desc">{entry.description || "(摘要なし)"}</div>
+                        <div class="jv-desc">{entry.description || t.noDescription}</div>
                         {entry.memo ? <div class="jv-memo">{entry.memo}</div> : null}
                       </td>
                       <td>
@@ -170,7 +175,7 @@ export function JournalView(): JSX.Element {
                         </div>
                       </td>
                       <td>
-                        <span class={`jv-badge jv-badge--${entry.source}`}>{SOURCE_LABEL[entry.source]}</span>
+                        <span class={`jv-badge jv-badge--${entry.source}`}>{t[SOURCE_LABEL[entry.source]]}</span>
                       </td>
                       <td>
                         <div class="jv-row-actions">
@@ -178,8 +183,8 @@ export function JournalView(): JSX.Element {
                             type="button"
                             class="jv-icon-btn"
                             onClick={() => openEdit(entry)}
-                            title="編集"
-                            aria-label="編集"
+                            title={t.edit}
+                            aria-label={t.edit}
                           >
                             <Pencil size={15} />
                           </button>
@@ -187,8 +192,8 @@ export function JournalView(): JSX.Element {
                             type="button"
                             class="jv-icon-btn jv-icon-btn--danger"
                             onClick={() => handleDeleteRow(entry)}
-                            title="削除"
-                            aria-label="削除"
+                            title={t.delete}
+                            aria-label={t.delete}
                           >
                             <Trash2 size={15} />
                           </button>

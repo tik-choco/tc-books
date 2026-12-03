@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import type { AccountBalance, DateRange, JournalEntry } from "../types";
 import { loadEntries, subscribeBooks } from "../lib/store";
+import { accountDisplayName } from "../lib/accounts";
 import { todayYmd } from "../lib/journal";
 import {
   balanceSheet,
@@ -29,7 +30,7 @@ type PeriodKind = "month" | "year" | "all";
 
 const MAX_ALL_MONTHS = 36;
 
-/** "YYYY-MM" を year*12+month の整数演算でずらす(Date不使用)。 */
+/** Shift a YYYY-MM value using integer arithmetic. */
 function shiftMonth(month: string, delta: number): string {
   const [yearStr, monthStr] = month.split("-");
   const total = Number(yearStr) * 12 + (Number(monthStr) - 1) + delta;
@@ -65,7 +66,8 @@ const REPORT_TABS = [
 const REPORT_TAB_ORDER: readonly ReportTab[] = REPORT_TABS.map((tab) => tab.id);
 
 export function ReportsView(): JSX.Element {
-  const t = messages[useLocale()];
+  const locale = useLocale();
+  const t = messages[locale];
   const [entries, setEntries] = useState<JournalEntry[]>(() => loadEntries());
   useEffect(() => subscribeBooks(() => setEntries(loadEntries())), []);
 
@@ -94,9 +96,9 @@ export function ReportsView(): JSX.Element {
   const bs = useMemo(() => balanceSheet(entries, asOf), [entries, asOf]);
   const is = useMemo(() => incomeStatement(entries, range), [entries, range]);
 
-  const { chartMonths, chartNotice } = useMemo(() => {
+  const { chartMonths, chartTruncated } = useMemo(() => {
     if (periodKind === "year") {
-      return { chartMonths: monthSequence(`${yearValue}-01`, `${yearValue}-12`), chartNotice: null };
+      return { chartMonths: monthSequence(`${yearValue}-01`, `${yearValue}-12`), chartTruncated: false };
     }
     if (periodKind === "all") {
       const oldest = months[months.length - 1];
@@ -105,14 +107,14 @@ export function ReportsView(): JSX.Element {
       if (full.length > MAX_ALL_MONTHS) {
         return {
           chartMonths: full.slice(-MAX_ALL_MONTHS),
-          chartNotice: "直近36ヶ月を表示",
+          chartTruncated: true,
         };
       }
-      return { chartMonths: full, chartNotice: null };
+      return { chartMonths: full, chartTruncated: false };
     }
     return {
       chartMonths: monthSequence(shiftMonth(monthValue, -11), monthValue),
-      chartNotice: null,
+      chartTruncated: false,
     };
   }, [periodKind, monthValue, yearValue, months]);
 
@@ -152,9 +154,9 @@ export function ReportsView(): JSX.Element {
             value={periodKind}
             onChange={(e) => setPeriodKind(e.currentTarget.value as PeriodKind)}
           >
-            <option value="month">月</option>
-            <option value="year">年</option>
-            <option value="all">全期間</option>
+            <option value="month">{t.month}</option>
+            <option value="year">{t.year}</option>
+            <option value="all">{t.allPeriods}</option>
           </select>
           {periodKind === "month" && (
             <select value={monthValue} onChange={(e) => setMonthValue(e.currentTarget.value)}>
@@ -169,7 +171,7 @@ export function ReportsView(): JSX.Element {
             <select value={yearValue} onChange={(e) => setYearValue(e.currentTarget.value)}>
               {years.map((y) => (
                 <option key={y} value={y}>
-                  {y}年
+                  {t.periodYear.replace("{year}", y)}
                 </option>
               ))}
             </select>
@@ -187,7 +189,7 @@ export function ReportsView(): JSX.Element {
           <div class="rpt-stack">
             <div class="rpt-section">
               <h3 class="rpt-section-title">{t.cashflowTrend}</h3>
-              {chartNotice && <p class="rpt-asof">{chartNotice}</p>}
+              {chartTruncated && <p class="rpt-asof">{t.recentChartMonths.replace("{count}", String(MAX_ALL_MONTHS))}</p>}
               <CashflowChart points={cashflow} />
             </div>
             <div class="rpt-chart-breakdown">
@@ -207,24 +209,24 @@ export function ReportsView(): JSX.Element {
           <div class="rpt-section">
             <h3 class="rpt-section-title">{t.trialBalance}</h3>
             {trial.length === 0 ? (
-              <p class="rpt-empty">この期間の仕訳がありません。</p>
+              <p class="rpt-empty">{t.noPeriodEntries}</p>
             ) : (
               <div class="rpt-table-wrap">
                 <table class="rpt-table">
                   <thead>
                     <tr>
-                      <th>科目コード</th>
-                      <th>科目</th>
-                      <th class="num">借方合計</th>
-                      <th class="num">貸方合計</th>
-                      <th class="num">残高</th>
+                      <th>{t.accountCode}</th>
+                      <th>{t.account}</th>
+                      <th class="num">{t.totalDebit}</th>
+                      <th class="num">{t.totalCredit}</th>
+                      <th class="num">{t.balance}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {trial.map((row) => (
                       <tr key={row.account.id}>
                         <td>{row.account.code}</td>
-                        <td>{row.account.name}</td>
+                        <td>{accountDisplayName(row.account, locale)}</td>
                         <td class="num">{formatYen(row.debit)}</td>
                         <td class="num">{formatYen(row.credit)}</td>
                         <td class="num">{formatYen(row.balance)}</td>
@@ -233,7 +235,7 @@ export function ReportsView(): JSX.Element {
                   </tbody>
                   <tfoot>
                     <tr>
-                      <td colSpan={2}>借方・貸方合計</td>
+                      <td colSpan={2}>{t.debitCreditTotals}</td>
                       <td class="num">{formatYen(trialDebitTotal)}</td>
                       <td class="num">{formatYen(trialCreditTotal)}</td>
                       <td class="num"></td>
@@ -247,26 +249,26 @@ export function ReportsView(): JSX.Element {
 
         {hasEntries && reportTab === "bs" && (
           <div>
-            <p class="rpt-asof">期末時点: {asOf}</p>
+            <p class="rpt-asof">{t.asOf.replace("{date}", asOf)}</p>
             <div class="bs-columns">
               <div class="rpt-section">
                 <h3 class="bs-column-title">{t.assets}</h3>
                 {bs.assets.length === 0 ? (
-                  <p class="rpt-empty">残高のある資産科目がありません。</p>
+                  <p class="rpt-empty">{t.noAssetBalances}</p>
                 ) : (
                   <div class="rpt-table-wrap">
                     <table class="rpt-table">
                       <tbody>
                         {bs.assets.map((row) => (
                           <tr key={row.account.id}>
-                            <td>{row.account.name}</td>
+                            <td>{accountDisplayName(row.account, locale)}</td>
                             <td class="num">{formatYen(row.balance)}</td>
                           </tr>
                         ))}
                       </tbody>
                       <tfoot>
                         <tr>
-                          <td>資産合計</td>
+                          <td>{t.totalAssets}</td>
                           <td class="num">{formatYen(bs.totalAssets)}</td>
                         </tr>
                       </tfoot>
@@ -280,39 +282,39 @@ export function ReportsView(): JSX.Element {
                   <table class="rpt-table">
                     <tbody>
                       <tr class="rpt-table-subheader">
-                        <td colSpan={2}>負債</td>
+                        <td colSpan={2}>{t.liabilities}</td>
                       </tr>
                       {bs.liabilities.length === 0 ? (
                         <tr>
                           <td colSpan={2} class="rpt-empty">
-                            残高のある負債科目がありません。
+                            {t.noLiabilityBalances}
                           </td>
                         </tr>
                       ) : (
                         bs.liabilities.map((row) => (
                           <tr key={row.account.id}>
-                            <td>{row.account.name}</td>
+                            <td>{accountDisplayName(row.account, locale)}</td>
                             <td class="num">{formatYen(row.balance)}</td>
                           </tr>
                         ))
                       )}
                       <tr class="rpt-table-subheader">
-                        <td colSpan={2}>純資産</td>
+                        <td colSpan={2}>{t.equity}</td>
                       </tr>
                       {bs.equity.map((row) => (
                         <tr key={row.account.id}>
-                          <td>{row.account.name}</td>
+                          <td>{accountDisplayName(row.account, locale)}</td>
                           <td class="num">{formatYen(row.balance)}</td>
                         </tr>
                       ))}
                       <tr>
-                        <td>当期純利益(累積)</td>
+                        <td>{t.cumulativeNetIncome}</td>
                         <td class="num">{formatYen(bs.retainedEarnings)}</td>
                       </tr>
                     </tbody>
                     <tfoot>
                       <tr>
-                        <td>負債・純資産合計</td>
+                        <td>{t.totalLiabilitiesEquity}</td>
                         <td class="num">{formatYen(bs.totalLiabilitiesEquity)}</td>
                       </tr>
                     </tfoot>
@@ -328,21 +330,21 @@ export function ReportsView(): JSX.Element {
             <div class="rpt-section">
               <h3 class="rpt-section-title">{t.revenue}</h3>
               {is.revenues.length === 0 ? (
-                <p class="rpt-empty">この期間の収益がありません。</p>
+                <p class="rpt-empty">{t.noPeriodRevenue}</p>
               ) : (
                 <div class="rpt-table-wrap">
                   <table class="rpt-table">
                     <tbody>
                       {is.revenues.map((row) => (
                         <tr key={row.account.id}>
-                          <td>{row.account.name}</td>
+                          <td>{accountDisplayName(row.account, locale)}</td>
                           <td class="num">{formatYen(row.balance)}</td>
                         </tr>
                       ))}
                     </tbody>
                     <tfoot>
                       <tr>
-                        <td>収益合計</td>
+                        <td>{t.totalRevenue}</td>
                         <td class="num">{formatYen(is.totalRevenue)}</td>
                       </tr>
                     </tfoot>
@@ -353,21 +355,21 @@ export function ReportsView(): JSX.Element {
             <div class="rpt-section">
               <h3 class="rpt-section-title">{t.expenses}</h3>
               {is.expenses.length === 0 ? (
-                <p class="rpt-empty">この期間の費用がありません。</p>
+                <p class="rpt-empty">{t.noPeriodExpenses}</p>
               ) : (
                 <div class="rpt-table-wrap">
                   <table class="rpt-table">
                     <tbody>
                       {is.expenses.map((row) => (
                         <tr key={row.account.id}>
-                          <td>{row.account.name}</td>
+                          <td>{accountDisplayName(row.account, locale)}</td>
                           <td class="num">{formatYen(row.balance)}</td>
                         </tr>
                       ))}
                     </tbody>
                     <tfoot>
                       <tr>
-                        <td>費用合計</td>
+                        <td>{t.totalExpenses}</td>
                         <td class="num">{formatYen(is.totalExpense)}</td>
                       </tr>
                     </tfoot>
@@ -376,7 +378,7 @@ export function ReportsView(): JSX.Element {
               )}
             </div>
             <div class="is-net-income">
-              <span class="is-net-income-label">当期純利益</span>
+              <span class="is-net-income-label">{t.netIncome}</span>
               <span
                 class={`num is-net-income-value ${is.netIncome >= 0 ? "amt-credit" : "amt-debit"}`}
               >

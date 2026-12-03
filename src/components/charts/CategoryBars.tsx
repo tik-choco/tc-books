@@ -2,6 +2,9 @@
 // 純表示コンポーネント — store非依存、propsのみで完結する。
 import type { JSX } from "preact";
 import type { CategoryAmount } from "../../lib/reports";
+import { accountDisplayName } from "../../lib/accounts";
+import { useLocale } from "../../lib/locale";
+import { messages } from "../../lib/messages";
 import "../../styles/charts.css";
 
 const DEFAULT_MAX_ROWS = 10;
@@ -19,12 +22,14 @@ export function CategoryBars(props: {
 }): JSX.Element {
   const { items, variant, maxRows = DEFAULT_MAX_ROWS } = props;
 
+  const locale = useLocale();
+  const t = messages[locale];
   const positive = items.filter((item) => item.amount > 0);
 
   if (positive.length === 0) {
     return (
       <div class="chart-card">
-        <p class="chart-empty">この期間のデータがありません。</p>
+        <p class="chart-empty">{t.noPeriodData}</p>
       </div>
     );
   }
@@ -32,14 +37,14 @@ export function CategoryBars(props: {
   const visibleCount = Math.max(1, maxRows);
   let rows: DisplayRow[];
   if (positive.length <= visibleCount) {
-    rows = positive.map((item) => ({ key: item.account.id, name: item.account.name, amount: item.amount }));
+    rows = positive.map((item) => ({ key: item.account.id, name: accountDisplayName(item.account, locale), amount: item.amount }));
   } else {
     const head = positive.slice(0, visibleCount - 1);
     const rest = positive.slice(visibleCount - 1);
     const otherAmount = rest.reduce((total, item) => total + item.amount, 0);
     rows = [
-      ...head.map((item) => ({ key: item.account.id, name: item.account.name, amount: item.amount })),
-      { key: "__other__", name: "その他", amount: otherAmount },
+      ...head.map((item) => ({ key: item.account.id, name: accountDisplayName(item.account, locale), amount: item.amount })),
+      { key: "__other__", name: t.other, amount: otherAmount },
     ];
   }
 

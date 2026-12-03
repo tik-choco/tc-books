@@ -1,9 +1,11 @@
 // CashflowChart: 月ごとの収入/支出グループ棒グラフ (手書きSVG)。
 // 純表示コンポーネント — store非依存、propsのみで完結する。
 // 配色はブックキーピングの既存セマンティクスに従う: 収入=var(--debit)(緑) / 支出=var(--credit)(青)。
-import { useState } from "preact/hooks";
+import { useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import type { MonthlyCashflowPoint } from "../../lib/reports";
+import { useLocale } from "../../lib/locale";
+import { messages } from "../../lib/messages";
 import "../../styles/charts.css";
 
 const VIEW_WIDTH = 720;
@@ -37,17 +39,6 @@ function niceStep(roughMax: number): number {
   return stepUnit * magnitude;
 }
 
-/** 軸目盛用の短縮円表記: 1万以上「12万」「1.5万」、千台「5,000」、それ未満はそのまま */
-function formatShortYen(amount: number): string {
-  if (amount === 0) return "0";
-  if (amount >= 10000) {
-    const man = Math.round((amount / 10000) * 10) / 10;
-    return `${man % 1 === 0 ? man.toFixed(0) : man.toFixed(1)}万`;
-  }
-  if (amount >= 1000) return amount.toLocaleString("ja-JP");
-  return String(amount);
-}
-
 /** 上端のみ角丸の棒グラフパス。高さが0以下なら空文字 (=描画しない) */
 function roundedTopBarPath(x: number, y: number, width: number, height: number, radius: number): string {
   if (height <= 0 || width <= 0) return "";
@@ -67,13 +58,17 @@ function roundedTopBarPath(x: number, y: number, width: number, height: number, 
   ].join(" ");
 }
 
-function monthLabel(month: string): string {
-  const mo = month.slice(5, 7);
-  const parsed = Number(mo);
-  return `${Number.isFinite(parsed) ? parsed : mo}月`;
-}
-
 export function CashflowChart(props: { points: MonthlyCashflowPoint[] }): JSX.Element {
+  const locale = useLocale();
+  const t = messages[locale];
+  const monthFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" }),
+    [locale],
+  );
+  const tickFormat = useMemo(
+    () => new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 }),
+    [locale],
+  );
   const { points } = props;
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
 
@@ -81,7 +76,7 @@ export function CashflowChart(props: { points: MonthlyCashflowPoint[] }): JSX.El
   if (isEmpty) {
     return (
       <div class="chart-card">
-        <p class="chart-empty">この期間の仕訳がありません。</p>
+        <p class="chart-empty">{t.noPeriodEntries}</p>
       </div>
     );
   }
@@ -111,11 +106,11 @@ export function CashflowChart(props: { points: MonthlyCashflowPoint[] }): JSX.El
       <div class="chart-legend">
         <span class="chart-legend-item">
           <span class="chart-legend-chip chart-legend-chip--income" />
-          収入
+          {t.income}
         </span>
         <span class="chart-legend-item">
           <span class="chart-legend-chip chart-legend-chip--expense" />
-          支出
+          {t.expense}
         </span>
       </div>
       <div class="chart-svg-wrap">
@@ -123,7 +118,7 @@ export function CashflowChart(props: { points: MonthlyCashflowPoint[] }): JSX.El
           viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`}
           class="chart-svg"
           role="img"
-          aria-label="月別収支グラフ"
+          aria-label={t.monthlyCashflowChart}
         >
           {ticks.map((tickValue) => {
             const y = baselineY - (tickValue / niceMax) * PLOT_HEIGHT;
@@ -137,7 +132,7 @@ export function CashflowChart(props: { points: MonthlyCashflowPoint[] }): JSX.El
                   class="chart-gridline"
                 />
                 <text x={MARGIN_LEFT - 8} y={y} class="chart-tick-label" text-anchor="end" dominant-baseline="middle">
-                  {formatShortYen(tickValue)}
+                  {tickFormat.format(tickValue)}
                 </text>
               </g>
             );
@@ -184,7 +179,7 @@ export function CashflowChart(props: { points: MonthlyCashflowPoint[] }): JSX.El
                     class="chart-month-label"
                     text-anchor="middle"
                   >
-                    {monthLabel(point.month)}
+                    {monthFormat.format(new Date(`${point.month}-01T00:00:00Z`))}
                   </text>
                 )}
                 <rect
@@ -206,14 +201,14 @@ export function CashflowChart(props: { points: MonthlyCashflowPoint[] }): JSX.El
             <div class="chart-tooltip-title">{hovered.month}</div>
             <div class="chart-tooltip-row">
               <span class="chart-legend-chip chart-legend-chip--income" />
-              収入 <span class="num">{formatYen(hovered.income)}</span>
+              {t.income} <span class="num">{formatYen(hovered.income)}</span>
             </div>
             <div class="chart-tooltip-row">
               <span class="chart-legend-chip chart-legend-chip--expense" />
-              支出 <span class="num">{formatYen(hovered.expense)}</span>
+              {t.expense} <span class="num">{formatYen(hovered.expense)}</span>
             </div>
             <div class="chart-tooltip-row chart-tooltip-net">
-              収支{" "}
+              {t.netCashflow}{" "}
               <span class="num">
                 {hovered.net >= 0 ? "+" : ""}
                 {formatYen(hovered.net)}
