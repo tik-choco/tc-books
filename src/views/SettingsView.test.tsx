@@ -62,3 +62,24 @@ it("switches the display language immediately and remembers the selection", () =
     document.documentElement.lang = previousLang;
   }
 });
+
+it("updates the sharing and join controls when the display language changes", () => {
+  const previousLang = document.documentElement.lang;
+  localStorage.setItem("tc-books:settings-tab", "books");
+  localStorage.setItem("tc-books:locale", "en");
+  localStorage.setItem("tc-books:ai-locale", "ja");
+  try {
+    act(() => render(<SettingsView vault={controller} pendingVaultCode={null} onVaultLinkHandled={() => {}} />, root));
+    expect(root.textContent).toContain("Share this ledger");
+    expect(root.textContent).toContain("Join by ledger ID");
+    const picker = root.querySelector<HTMLSelectElement>(".settings-inner > label select")!;
+    act(() => {
+      picker.value = "zh-CN";
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(root.textContent).toContain("共享此账簿");
+    expect(root.textContent).toContain("通过账簿 ID 加入");
+  } finally {
+    document.documentElement.lang = previousLang;
+  }
+});

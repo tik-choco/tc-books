@@ -1,4 +1,7 @@
 import { storageAdd, storageGet } from "../mistClient";
+import { draftPartCids } from "../store";
+import type { VaultState } from "./adapter";
+import type { VaultParts } from "@tik-choco/mistvault";
 
 export const VAULT_PART_PREFIX = "tc-books:vault-part-v1:";
 export const MAX_PART_BYTES = 10 * 1024 * 1024;
@@ -18,12 +21,27 @@ export async function partId(bytes: Uint8Array): Promise<string> {
 export async function readPart(id: string): Promise<Uint8Array | null> {
   const bytesInMemory = pending.get(id);
   if (bytesInMemory) return bytesInMemory.slice();
-  try {
-    const cid = localStorage.getItem(VAULT_PART_PREFIX + id);
-    if (!cid) return null;
-    const bytes = await storageGet(cid);
-    return bytes.byteLength <= MAX_PART_BYTES && await partId(bytes) === id ? bytes : null;
-  } catch { return null; }
+  const tried = new Set<string>();
+  async function fetchCid(cid: string) {
+    tried.add(cid);
+    try {
+      const bytes = await storageGet(cid);
+      if (bytes.byteLength <= MAX_PART_BYTES && await partId(bytes) === id) return bytes;
+    } catch { /* Try the next reference to this image. */ }
+    return null;
+  }
+  const cached = localStorage.getItem(VAULT_PART_PREFIX + id);
+  const bytes = cached && await fetchCid(cached);
+  if (bytes) return bytes;
+  for (const cid of draftPartCids(id)) {
+    if (tried.has(cid)) continue;
+    const recovered = await fetchCid(cid);
+    if (recovered) {
+      try { localStorage.setItem(VAULT_PART_PREFIX + id, cid); } catch { /* Still usable for this save. */ }
+      return recovered;
+    }
+  }
+  return null;
 }
 
 export async function writePart(id: string, bytes: Uint8Array): Promise<void> {
@@ -53,3 +71,19 @@ export async function cachePart(bytes: Uint8Array): Promise<string> {
   }
   return id;
 }
+
+export const vaultImageParts: VaultParts<Pick<VaultState, "records">> = {
+  list(state) {
+    const parts = new Map<string, number>();
+    for (const record of state.records) {
+      if (record.kind === "draft" && typeof record.value === "object" && "imagePart" in record.value) {
+        parts.set(record.value.imagePart, record.value.imageSize);
+      }
+    }
+    return [...parts].map(([id, size]) => ({ id, size }));
+  },
+  read: readPart,
+  has: async id => await readPart(id) !== null,
+  write: writePart,
+  maxBytes: MAX_PART_BYTES,
+};

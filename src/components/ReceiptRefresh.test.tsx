@@ -15,7 +15,7 @@ vi.mock("../lib/mistClient", () => ({
 
 import { ReceiptImportButton } from "./ReceiptImport";
 import { ReceiptsView } from "../views/ReceiptsView";
-import { getActiveBookId, saveReceiptIssuerName, subscribeBooks } from "../lib/store";
+import { getActiveBookId, loadIssuedReceipts, upsertIssuedReceipt, saveReceiptIssuerName, subscribeBooks } from "../lib/store";
 import { partId, VAULT_PART_PREFIX, writePart } from "../lib/vault/parts";
 
 let root: HTMLDivElement;
@@ -60,4 +60,28 @@ it("notifies views when an image part arrives in another tab", () => {
   window.dispatchEvent(new StorageEvent("storage", { key: VAULT_PART_PREFIX + "f:part", newValue: "cid" }));
   expect(update).toHaveBeenCalledOnce();
   unsubscribe();
+});
+
+it.each([
+  ["en", "Duplicate receipt number", "Reissue with next number"],
+  ["ja", "領収書番号が重複しています", "次の番号で再発行"],
+  ["zh-CN", "收据编号重复", "使用下一个编号重新开具"],
+])("marks a receipt collision in the %s list and open detail until manual reissue", (locale, message, action) => {
+  localStorage.setItem("tc-books:locale", locale);
+  // The app's display language, not the separate AI preference, controls receipts.
+  localStorage.setItem("tc-books:ai-locale", "zh-TW");
+  const record = { id: "later", issueNo: 3, amount: 50, payerName: "Member", issueDate: "2026-01-02",
+    note: "Dues", issuerName: "Club", journalEntryId: "payment", createdAt: "2026-01-02T00:00:00Z" };
+  upsertIssuedReceipt(record);
+  act(() => render(<ReceiptsView />, root));
+  act(() => root.querySelector<HTMLButtonElement>('button[aria-label="印刷"]')!.click());
+  act(() => upsertIssuedReceipt({ ...record, id: "original", createdAt: "2026-01-01T00:00:00Z" }));
+  const dialog = root.querySelector('[role="dialog"]')!;
+  expect([...root.querySelectorAll("tbody tr")].every(row => row.textContent?.includes(message))).toBe(true);
+  expect(dialog.textContent).toContain(message);
+  const reissue = [...dialog.querySelectorAll("button")].find(button => button.textContent === action)!;
+  act(() => reissue.click());
+  expect(dialog.textContent).toContain("No. 0004");
+  expect(root.textContent).not.toContain(message);
+  expect(loadIssuedReceipts()[0]).toEqual({ ...record, issueNo: 4 });
 });

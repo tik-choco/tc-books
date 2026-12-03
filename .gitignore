@@ -31,5 +31,6 @@ dist-ssr
 .claude/
 
 # Internal build specs — kept local only (public repository)
-docs/
+docs/*
+!docs/ledger-sharing.md
 CLAUDE.md

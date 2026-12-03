@@ -28,9 +28,12 @@ import { useLlmConfig, useRoomProviders } from "@tik-choco/mistai/preact";
 import { loadLocalSettings, subscribeLocalSettings } from "./lib/llmSettings";
 import { rooms } from "./lib/network";
 import { consumeDeviceLink } from "./lib/vault/link";
-import { vault } from "./lib/vault";
+import { getLedgerVaults, vault } from "./lib/vault";
+import { startLedgerSync } from "./lib/ledgerNetwork";
+import { LEDGER_MESSAGES } from "./lib/ledgerMessages";
+import { revokedBookRooms } from "./lib/vault/indexMetadata";
 
-import { useLocale } from "./lib/locale";
+import { getLocale, useLocale } from "./lib/locale";
 import { translate } from "./lib/messages";
 
 const TABS: { id: MainTab; icon: typeof House }[] = [
@@ -51,28 +54,42 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
   const [tab, setTab] = useState<MainTab>(() => initialVaultCode ? "settings" : readHash().tab ?? "home");
   const dir = useEnterDirection(TAB_ORDER, tab);
   const mainRef = useRef<HTMLElement>(null);
+  const ledgerVaults = getLedgerVaults();
+  const [inviteError, setInviteError] = useState(false);
 
   // Switching tabs should not carry over the previous tab's scroll offset.
   useEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = 0;
   }, [tab]);
 
-  useEffect(
-    () =>
-      onHashChange(() => {
-        const code = consumeDeviceLink();
-        if (code) {
-          setPendingVaultCode(code);
-          setTab("settings");
-          return;
-        }
-        const tab = readHash().tab;
-        if (tab) setTab(tab);
-      }),
-    [],
-  );
+  useEffect(() => {
+    const stopVaults = ledgerVaults.start();
+    const stopSync = startLedgerSync();
+    return () => { stopVaults(); stopSync(); };
+  }, [ledgerVaults]);
+
+  useEffect(() => {
+    function followHash(initial = false) {
+      const code = consumeDeviceLink();
+      const { tab, book, vaultSetting } = readHash();
+      const messages = LEDGER_MESSAGES[getLocale()];
+      setInviteError(Boolean(book && revokedBookRooms().has(book)));
+      if (book && ledgerVaults.join(book, messages.joinedName, vaultSetting)) {
+        const target = code || (initial && initialVaultCode) ? "settings" : "home";
+        writeHash(target);
+        setTab(target);
+      } else if (tab && !(initial && initialVaultCode)) setTab(tab);
+      if (code) {
+        setPendingVaultCode(code);
+        setTab("settings");
+      }
+    }
+    followHash(true);
+    return onHashChange(() => followHash());
+  }, [initialVaultCode, ledgerVaults]);
 
   function selectTab(next: MainTab) {
+    setInviteError(false);
     setTab(next);
     writeHash(next);
   }
@@ -131,6 +148,7 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
         </div>
       </header>
       <main class="app-main" ref={mainRef} aria-labelledby={`app-tab-${tab}`}>
+        {inviteError && <p role="alert">{LEDGER_MESSAGES[locale].revoked}</p>}
         {/* key={tab} remounts the wrapper on every switch, restarting the enter animation */}
         <div key={tab} class={paneEnterClass(dir)} style={{ height: "100%" }}>
           {tab === "home" && <HomeView />}

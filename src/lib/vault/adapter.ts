@@ -1,15 +1,17 @@
 import type { Account, Book, IssuedReceipt, JournalEntry, JournalLine, ReceiptDraft, ReceiptDraftForm } from "../../types";
-import { prepareVaultStore, readVaultStore, subscribeVaultChanges } from "../store";
+import { DEFAULT_BOOK_ID, prepareVaultStore, readVaultRegistry, readVaultStore, subscribeVaultChanges } from "../store";
 import type { VaultStoreBook, VaultStoreData } from "../store";
-import { FUTURE_WINDOW, MAX_TIME, METADATA_KEY, initializeMetadata, recordKey, TOMBSTONE_AGE, writeMetadata } from "./metadata";
+import { clampStamp, FUTURE_WINDOW, MAX_TIME, METADATA_KEY, initializeMetadata, recordKey, TOMBSTONE_AGE, writeMetadata } from "./metadata";
 import type { RecordId, RecordKind, Revision } from "./metadata";
 import type { VaultAdapter } from "./types";
-import { cachePart, MAX_PART_BYTES, readPart, writePart } from "./parts";
+import { cachePart, vaultImageParts } from "./parts";
 import type { ImagePart } from "./parts";
 import { dataUrlToBytes } from "../image";
+import { newBookRoom, validBookRoom } from "../bookRoom";
 
 export type VaultDraft = Omit<ReceiptDraft, "imageDataUrl"> & ImagePart;
-type VaultValue = Book | JournalEntry | Account | IssuedReceipt | ReceiptDraft | VaultDraft | string;
+type VaultBook = Omit<Book, "roomId"> & { roomId?: string };
+type VaultValue = VaultBook | JournalEntry | Account | IssuedReceipt | ReceiptDraft | VaultDraft | string;
 
 export interface VaultRecord extends RecordId {
   updatedAt: number;
@@ -25,6 +27,9 @@ export interface VaultState {
   records: VaultRecord[];
   tombstones: VaultTombstone[];
 }
+
+export const VAULT_APP = "tc-books";
+export const LEGACY_VAULT_SCHEMA = "tc-books/vault/1";
 
 const MAX_RECORDS = 100000;
 const MAX_STATE_BYTES = 120 * 1024 * 1024;
@@ -69,10 +74,15 @@ function boolean(value: unknown): boolean {
   return value;
 }
 
-function timestamp(value: unknown, ceiling: number): string {
+function stamp(value: unknown, ceiling: number, clamp: boolean): number {
+  return clamp ? clampStamp(value, ceiling) : integer(value, 0, ceiling);
+}
+
+function timestamp(value: unknown, ceiling: number, clamp: boolean): string {
   const result = string(value, 128);
-  integer(Date.parse(result), 0, ceiling);
-  return result;
+  const time = Date.parse(result);
+  const bounded = stamp(time, ceiling, clamp);
+  return time === bounded ? result : new Date(bounded).toISOString();
 }
 
 function imageData(value: unknown): string {
@@ -86,12 +96,17 @@ function imageData(value: unknown): string {
   return result;
 }
 
-function parseValue(kind: RecordKind, value: unknown, recordId: string, ceiling: number): VaultValue {
+function parseValue(kind: RecordKind, value: unknown, recordId: string, ceiling: number, clamp: boolean): VaultValue {
   if (kind === "active") return id(value);
   if (kind === "issuer") return string(value);
   if (kind === "book") {
-    const o = object(value, ["id", "name", "kind", "createdAt"]);
-    const result: Book = { id: id(o.id), name: string(o.name), kind: oneOf(o.kind, ["household", "circle", "business"]), createdAt: timestamp(o.createdAt, ceiling) };
+    const o = object(value, ["id", "name", "kind", "createdAt"], ["roomId", "shared"]);
+    const result: VaultBook = { id: id(o.id), name: string(o.name), kind: oneOf(o.kind, ["household", "circle", "business"]), createdAt: timestamp(o.createdAt, ceiling, clamp) };
+    if (Object.hasOwn(o, "roomId")) {
+      if (!validBookRoom(o.roomId)) return fail();
+      result.roomId = o.roomId;
+    }
+    if (Object.hasOwn(o, "shared")) result.shared = boolean(o.shared);
     if (result.id !== recordId) return fail();
     return result;
   }
@@ -109,14 +124,14 @@ function parseValue(kind: RecordKind, value: unknown, recordId: string, ceiling:
       const item = object(line, ["accountId", "debit", "credit"]);
       return { accountId: id(item.accountId), debit: integer(item.debit), credit: integer(item.credit) };
     });
-    const result: JournalEntry = { id: id(o.id), date: string(o.date, 128), description: string(o.description), lines, source: oneOf(o.source, ["manual", "quick", "ocr", "receipt"]), createdAt: timestamp(o.createdAt, ceiling), updatedAt: timestamp(o.updatedAt, ceiling) };
+    const result: JournalEntry = { id: id(o.id), date: string(o.date, 128), description: string(o.description), lines, source: oneOf(o.source, ["manual", "quick", "ocr", "receipt"]), createdAt: timestamp(o.createdAt, ceiling, clamp), updatedAt: timestamp(o.updatedAt, ceiling, clamp) };
     if (Object.hasOwn(o, "memo")) result.memo = string(o.memo);
     if (result.id !== recordId) return fail();
     return result;
   }
   if (kind === "receipt") {
     const o = object(value, ["id", "issueNo", "amount", "payerName", "issueDate", "note", "issuerName", "createdAt"], ["journalEntryId"]);
-    const result: IssuedReceipt = { id: id(o.id), issueNo: integer(o.issueNo, 1), amount: integer(o.amount, -Number.MAX_SAFE_INTEGER), payerName: string(o.payerName), issueDate: string(o.issueDate, 128), note: string(o.note), issuerName: string(o.issuerName), createdAt: timestamp(o.createdAt, ceiling) };
+    const result: IssuedReceipt = { id: id(o.id), issueNo: integer(o.issueNo, 1), amount: integer(o.amount, -Number.MAX_SAFE_INTEGER), payerName: string(o.payerName), issueDate: string(o.issueDate, 128), note: string(o.note), issuerName: string(o.issuerName), createdAt: timestamp(o.createdAt, ceiling, clamp) };
     if (Object.hasOwn(o, "journalEntryId")) result.journalEntryId = id(o.journalEntryId);
     if (result.id !== recordId) return fail();
     return result;
@@ -128,7 +143,7 @@ function parseValue(kind: RecordKind, value: unknown, recordId: string, ceiling:
     const f = object(o.form, ["date", "vendor", "amount", "categoryId", "methodId", "memo"]);
     form = { date: string(f.date), vendor: string(f.vendor), amount: string(f.amount), categoryId: string(f.categoryId), methodId: string(f.methodId), memo: string(f.memo) };
   }
-  const base = { id: id(o.id), stage: oneOf(o.stage, ["preview", "result"] as const), imageName: string(o.imageName), form, createdAt: timestamp(o.createdAt, ceiling), updatedAt: timestamp(o.updatedAt, ceiling) };
+  const base = { id: id(o.id), stage: oneOf(o.stage, ["preview", "result"] as const), imageName: string(o.imageName), form, createdAt: timestamp(o.createdAt, ceiling, clamp), updatedAt: timestamp(o.updatedAt, ceiling, clamp) };
   let result: ReceiptDraft | VaultDraft;
   if (isPart) {
     const imagePart = string(o.imagePart, 66), imageMime = string(o.imageMime, 128);
@@ -152,12 +167,17 @@ function parseId(o: Record<string, unknown>): RecordId {
   return { kind, bookId, id: recordId };
 }
 
-function compareIds(a: RecordId, b: RecordId): number {
+export function compareIds(a: RecordId, b: RecordId): number {
   const left = recordKey(a), right = recordKey(b);
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function parseState(value: unknown, ceiling: number): VaultState {
+export function parseVaultTombstone(value: unknown, ceiling: number, clamp = false): VaultTombstone {
+  const o = object(value, ["kind", "bookId", "id", "deletedAt"]);
+  return { ...parseId(o), deletedAt: stamp(o.deletedAt, ceiling, clamp) };
+}
+
+function parseState(value: unknown, ceiling: number, clamp = false): VaultState {
   const root = object(value, ["v", "records", "tombstones"]);
   if (root.v !== 1 || !Array.isArray(root.records) || !Array.isArray(root.tombstones) || root.records.length + root.tombstones.length > MAX_RECORDS) return fail();
   let bytes = 0;
@@ -172,24 +192,23 @@ function parseState(value: unknown, ceiling: number): VaultState {
   const records = root.records.map(value => {
     const o = object(value, ["kind", "bookId", "id", "updatedAt", "value"]);
     const key = parseId(o);
-    const record: VaultRecord = { ...key, updatedAt: integer(o.updatedAt, 0, ceiling), value: parseValue(key.kind, o.value, key.id, ceiling) };
+    const record: VaultRecord = { ...key, updatedAt: stamp(o.updatedAt, ceiling, clamp), value: parseValue(key.kind, o.value, key.id, ceiling, clamp) };
     add(record);
     return record;
   }).sort(compareIds);
   const tombstones = root.tombstones.map(value => {
-    const o = object(value, ["kind", "bookId", "id", "deletedAt"]);
-    const record: VaultTombstone = { ...parseId(o), deletedAt: integer(o.deletedAt, 0, ceiling) };
+    const record = parseVaultTombstone(value, ceiling, clamp);
     add(record);
     return record;
   }).sort(compareIds);
   return { v: 1, records, tombstones };
 }
 
-function parse(value: unknown): VaultState {
-  return parseState(value, Date.now() + FUTURE_WINDOW);
+export function parseVaultState(value: unknown, clamp = false): VaultState {
+  return parseState(value, Date.now() + FUTURE_WINDOW, clamp);
 }
 
-function canonical(value: unknown): string {
+export function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value && typeof value === "object") {
     const o = value as Record<string, unknown>;
@@ -198,9 +217,14 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function merge(local: VaultState, remote: VaultState): VaultState {
+export function mergeVaultRecords(local: VaultState, remote: VaultState): VaultState {
+  return mergeValidatedRecords([parseState(local, MAX_TIME), parseState(remote, MAX_TIME)]);
+}
+
+// Index reconciliation can map several validated local IDs to the same ledger.
+export function mergeValidatedRecords(states: VaultState[]): VaultState {
   const winners = new Map<string, { time: number; deleted: boolean; item: VaultRecord | VaultTombstone }>();
-  for (const state of [parseState(local, MAX_TIME), parseState(remote, MAX_TIME)]) {
+  for (const state of states) {
     for (const item of [...state.records, ...state.tombstones]) {
       const deleted = "deletedAt" in item;
       const time = deleted ? item.deletedAt : item.updatedAt;
@@ -228,7 +252,16 @@ function legacyTime(value: string | undefined): number {
   return Number.isSafeInteger(time) && time >= 0 && time <= MAX_TIME ? time : 0;
 }
 
-async function collect(prune = false): Promise<{ state: VaultState; token: string | null; revisions: Revision[] }> {
+interface CollectOptions {
+  prune?: boolean;
+  scopeBookId?: string;
+  indexOnly?: boolean;
+  strictImages?: boolean;
+}
+
+export async function collectVaultRecords(
+  { prune = false, scopeBookId, indexOnly, strictImages }: CollectOptions = {},
+): Promise<{ state: VaultState; token: string | null; revisions: Revision[]; baseline: number }> {
   for (let attempt = 0; attempt < 10; attempt++) {
     const token = localStorage.getItem(METADATA_KEY);
     const metadata = initializeMetadata();
@@ -237,17 +270,33 @@ async function collect(prune = false): Promise<{ state: VaultState; token: strin
       writeMetadata(retained, "restore");
       continue;
     }
-    const store = await readVaultStore(metadata.records.map(record => record.bookId).filter(Boolean));
+    const store = indexOnly ? readVaultRegistry()
+      : await readVaultStore(scopeBookId === undefined ? metadata.records.map(record => record.bookId).filter(Boolean) : [], scopeBookId, strictImages);
     if (localStorage.getItem(METADATA_KEY) !== token) continue;
     const revisions = new Map(metadata.records.map(record => [recordKey(record), record]));
     const records: VaultRecord[] = [];
+    const recoveredBooks = new Set<string>();
     const add = (kind: RecordKind, bookId: string, recordId: string, value: VaultValue, fallback = 0) => {
       const key = { kind, bookId, id: recordId };
       const revision = revisions.get(recordKey(key));
       if (!revision?.deleted) records.push({ ...key, updatedAt: revision?.updatedAt ?? Math.max(metadata.baseline, fallback), value });
     };
-    for (const book of store.books) add("book", "", book.id, book, legacyTime(book.createdAt));
-    add("active", "", "active", store.activeBookId);
+    for (const book of store.books) {
+      const revision = revisions.get(recordKey({ kind: "book", bookId: "", id: book.id }));
+      if (indexOnly && revision?.deleted) {
+        // A legacy restore can retain edits newer than a book deletion. Its
+        // surviving data needs a discoverable scope, using the newer revision.
+        const updatedAt = metadata.records.reduce((latest, item) =>
+          item.bookId === book.id && !item.deleted ? Math.max(latest, item.updatedAt) : latest, revision.updatedAt);
+        if (updatedAt > revision.updatedAt) {
+          recoveredBooks.add(book.id);
+          records.push({ kind: "book", bookId: "", id: book.id, updatedAt, value: book });
+        }
+        continue;
+      }
+      add("book", "", book.id, book, legacyTime(book.createdAt));
+    }
+    if (scopeBookId === undefined) add("active", "", "active", store.activeBookId);
     for (const book of store.data) {
       for (const entry of book.entries) add("entry", book.bookId, entry.id, entry, legacyTime(entry.updatedAt));
       for (const account of book.accounts) add("account", book.bookId, account.id, account);
@@ -261,14 +310,16 @@ async function collect(prune = false): Promise<{ state: VaultState; token: strin
       }
       if (book.issuer !== null) add("issuer", book.bookId, "issuer", book.issuer);
     }
-    const tombstones = metadata.records.filter(record => record.deleted).map(({ kind, bookId, id, updatedAt }) => ({ kind, bookId, id, deletedAt: updatedAt }));
+    const tombstones = metadata.records.filter(record => record.deleted && (!indexOnly || record.bookId === "")
+      && (scopeBookId === undefined || record.bookId === scopeBookId) && (record.kind !== "book" || !recoveredBooks.has(record.id)))
+      .map(({ kind, bookId, id, updatedAt }) => ({ kind, bookId, id, deletedAt: updatedAt }));
     if (localStorage.getItem(METADATA_KEY) !== token) continue;
-    return { state: parseState({ v: 1, records, tombstones }, MAX_TIME), token, revisions: metadata.records };
+    return { state: parseState({ v: 1, records, tombstones }, MAX_TIME), token, revisions: metadata.records, baseline: metadata.baseline };
   }
   throw new Error("Books changed while preparing the vault state");
 }
 
-function storeData(state: VaultState, local: VaultState): { data: VaultStoreData; revisions: Revision[] } {
+export function materializeVaultRecords(state: VaultState, local: VaultState): { data: VaultStoreData; revisions: Revision[] } {
   const books: Book[] = [];
   let activeBookId = "";
   const byId = new Map<string, VaultStoreBook>();
@@ -282,9 +333,19 @@ function storeData(state: VaultState, local: VaultState): { data: VaultStoreData
   };
   const revisions: Revision[] = state.records.map(({ kind, bookId, id, updatedAt }) => ({ kind, bookId, id, updatedAt, deleted: false }));
   revisions.push(...state.tombstones.map(({ kind, bookId, id, deletedAt }) => ({ kind, bookId, id, updatedAt: deletedAt, deleted: true })));
+  const previousBooks = new Map(local.records.filter(record => record.kind === "book").map(record => [record.id, record.value as VaultBook]));
   for (const record of state.records) {
     switch (record.kind) {
-      case "book": books.push(record.value as Book); break;
+      case "book": {
+        const value = record.value as VaultBook;
+        const previous = previousBooks.get(value.id);
+        const replacesPlaceholder = value.id === DEFAULT_BOOK_ID && previous && !previous.shared && value.createdAt !== previous.createdAt
+          && !local.records.some(item => item.bookId === value.id || (item.kind === "book" && item.id === value.id && item.updatedAt > 0));
+        const moved = previous?.roomId && state.records.some(r => r.kind === "book" && r.id !== value.id && (r.value as Book).roomId === previous.roomId);
+        const roomId = value.roomId ?? (replacesPlaceholder || moved ? undefined : previous?.roomId) ?? newBookRoom();
+        books.push({ ...value, roomId, shared: value.shared ?? (previous?.roomId === roomId && previous.shared === true) });
+        break;
+      }
       case "active": activeBookId = record.value as string; break;
       case "entry": bookData(record.bookId).entries.push(record.value as JournalEntry); break;
       case "account": bookData(record.bookId).accounts.push(record.value as Account); break;
@@ -297,14 +358,15 @@ function storeData(state: VaultState, local: VaultState): { data: VaultStoreData
   // the deleted book's tombstone or reviving its older contents.
   for (const bookId of byId.keys()) {
     if (books.some(book => book.id === bookId)) continue;
-    const previous = local.records.find(record => record.kind === "book" && record.id === bookId);
-    books.push(previous ? previous.value as Book : { id: bookId, name: bookId, kind: "household", createdAt: new Date(0).toISOString() });
+    const previous = previousBooks.get(bookId);
+    const book = previous ?? { id: bookId, name: bookId, kind: "household", createdAt: new Date(0).toISOString() } satisfies VaultBook;
+    books.push({ ...book, roomId: previous?.roomId ?? newBookRoom(), shared: previous?.shared ?? false });
   }
   if (!books.length) {
     let fallback = "vault-recovered", suffix = 0;
     const used = new Set(revisions.filter(record => record.kind === "book").map(record => record.id));
     while (used.has(fallback)) fallback = `vault-recovered-${++suffix}`;
-    books.push({ id: fallback, name: "家計", kind: "household", createdAt: new Date(0).toISOString() });
+    books.push({ id: fallback, name: "家計", kind: "household", createdAt: new Date(0).toISOString(), roomId: newBookRoom(), shared: false });
     revisions.push({ kind: "book", bookId: "", id: fallback, updatedAt: 0, deleted: false });
   }
   if (!books.some(book => book.id === activeBookId)) {
@@ -317,20 +379,21 @@ function storeData(state: VaultState, local: VaultState): { data: VaultStoreData
   return { data: { books, activeBookId, data: [...byId.values()] }, revisions };
 }
 
-export function createVaultAdapter(): VaultAdapter<VaultState> {
+// The full-data adapter is retained for importing v1 checkpoints.
+export function createVaultAdapter(merge = mergeVaultRecords): VaultAdapter<VaultState> {
   try { initializeMetadata(); } catch { /* Snapshot retries initialization before any merge. */ }
   return {
-    app: "tc-books",
-    schema: "tc-books/vault/1",
-    async snapshot() { return (await collect(true)).state; },
-    parse,
+    app: VAULT_APP,
+    schema: LEGACY_VAULT_SCHEMA,
+    async snapshot() { return (await collectVaultRecords({ prune: true })).state; },
+    parse: value => parseVaultState(value),
     merge,
     async apply(next) {
-      const remote = parse(next);
+      const remote = parseVaultState(next);
       for (let attempt = 0; attempt < 10; attempt++) {
-        const current = await collect();
+        const current = await collectVaultRecords();
         const merged = merge(current.state, remote);
-        const prepared = storeData(merged, current.state);
+        const prepared = materializeVaultRecords(merged, current.state);
         const commit = await prepareVaultStore(prepared.data, prepared.revisions, current.revisions);
         if (localStorage.getItem(METADATA_KEY) !== current.token) continue;
         commit();
@@ -339,18 +402,6 @@ export function createVaultAdapter(): VaultAdapter<VaultState> {
       throw new Error("Books changed while restoring the vault state");
     },
     subscribe: subscribeVaultChanges,
-    parts: {
-      list(state) {
-        const parts = new Map<string, number>();
-        for (const record of state.records) {
-          if (record.kind === "draft" && typeof record.value === "object" && "imagePart" in record.value) parts.set(record.value.imagePart, record.value.imageSize);
-        }
-        return [...parts].map(([id, size]) => ({ id, size }));
-      },
-      read: readPart,
-      has: async id => await readPart(id) !== null,
-      write: writePart,
-      maxBytes: MAX_PART_BYTES,
-    },
+    parts: vaultImageParts,
   };
 }

@@ -67,11 +67,13 @@ export interface Book {
   name: string; // 表示名 (例 "家計", "〇〇サークル")
   kind: BookKind;
   createdAt: string; // ISO 8601
+  roomId: string;
+  shared?: boolean;
 }
 
 /** 全帳簿バックアップ (booksBackupPublisher が publish するペイロード v2) */
 export interface BookBackup {
-  book: Book;
+  book: Omit<Book, "roomId" | "shared">;
   entries: JournalEntry[];
   customAccounts: Account[];
 }

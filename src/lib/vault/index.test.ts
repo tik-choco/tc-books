@@ -18,7 +18,7 @@ vi.mock("@tik-choco/mistvault", () => ({
 vi.mock("@tik-choco/mistlib-web", () => ({ storage_add: mocks.storageAdd, storage_get: mocks.storageGet }));
 vi.mock("../mistClient", () => ({ getNode: mocks.getNode, localNodeId: mocks.localNodeId }));
 vi.mock("../network", () => ({ rooms: { nodeScope: mocks.nodeScope } }));
-vi.mock("./adapter", () => ({ createVaultAdapter: () => ({ app: "tc-books" }) }));
+vi.mock("./indexAdapter", () => ({ createIndexVaultAdapter: () => ({ app: "tc-books", schema: "tc-books/vault/2" }) }));
 
 import "./index";
 

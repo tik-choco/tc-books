@@ -18,13 +18,15 @@ import { requestOnboarding } from "../lib/onboarding";
 import { paneEnterClass, useEnterDirection } from "../hooks/useEnterDirection";
 import { BooksAiSettings } from "../components/BooksAiSettings";
 import { BooksMcpSettings } from "../components/BooksMcpSettings";
+import { JoinLedgerForm, LedgerSharing } from "../components/LedgerSharing";
 import { AI_MESSAGES, getAiLocale } from "../lib/llmMessages";
-import { createBook, deleteBook, getActiveBookId, loadBooks, renameBook, setActiveBook, subscribeBooks, updateBookKind } from "../lib/store";
+import { createBook, deleteBook, getActiveBookId, JOINED_BOOK_EPOCH, loadBooks, renameBook, setActiveBook, subscribeBooks, updateBookKind } from "../lib/store";
 import type { Book, BookKind } from "../types";
 import { BOOK_KIND_LABEL, BOOK_KIND_ORDER } from "../components/BookSwitcher";
 import { VaultPanel } from "@tik-choco/mistvault/preact";
 import { vaultMessage } from "@tik-choco/mistvault";
 import type { VaultController } from "@tik-choco/mistvault";
+import { getLedgerVaults } from "../lib/vault";
 import "@tik-choco/mistvault/ui.css";
 import "../styles/settings.css";
 
@@ -48,7 +50,7 @@ function hasPublishedBackup(): boolean {
 
 function formatBookDate(iso: string): string {
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "-";
+  if (iso === JOINED_BOOK_EPOCH || Number.isNaN(d.getTime())) return "—";
   return d.toLocaleDateString("ja-JP");
 }
 
@@ -95,6 +97,15 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
 }): JSX.Element {
   const appLocale = useLocale();
   const t = messages[appLocale];
+  const ledgers = getLedgerVaults();
+  const scopeManager = ledgers.manager;
+  const [, setScopeRevision] = useState(0);
+  useEffect(() => {
+    const update = () => setScopeRevision(revision => revision + 1);
+    const unsubscribe = ledgers.subscribe(update);
+    update();
+    return unsubscribe;
+  }, [ledgers]);
   const [locale, setAiLocale] = useState(getAiLocale);
   useEffect(() => {
     const update = () => setAiLocale(getAiLocale());
@@ -174,7 +185,7 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
   }
 
   function handleDeleteBook(book: Book) {
-    if (books.length <= 1) return;
+    if (books.length <= 1 || !ledgers.canRemove(book.roomId)) return;
     const ok = confirm(
       `帳簿「${book.name}」を削除しますか?\nこの帳簿の仕訳・勘定科目もすべて削除され、元に戻せません。`,
     );
@@ -341,7 +352,8 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                           class="settings-icon-btn"
                           title={books.length <= 1 ? "最後の1冊は削除できません" : "削除"}
                           aria-label="削除"
-                          disabled={books.length <= 1}
+                          disabled={books.length <= 1 || !ledgers.canRemove(book.roomId)}
+                          aria-describedby={!ledgers.canRemove(book.roomId) ? `restore-${book.id}` : undefined}
                           onClick={() => handleDeleteBook(book)}
                         >
                           <Trash2 size={14} />
@@ -363,10 +375,12 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                       </select>
                       <span>・ 作成日: {formatBookDate(book.createdAt)}</span>
                     </div>
+                    <LedgerSharing key={book.roomId} book={book} locale={appLocale} vault={scopeManager.get(book.roomId)} canRemove={ledgers.canRemove(book.roomId)} />
                   </div>
                 ))}
                 {books.length === 0 ? <p class="settings-empty">帳簿がありません。</p> : null}
               </div>
+              <JoinLedgerForm locale={appLocale} />
             </section>
           ) : null}
 
@@ -404,7 +418,7 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                     </div>
                   </div>
                 )}
-                <VaultPanel controller={vault} locale={locale} appName="TC Books" />
+                <VaultPanel controller={vault} locale={locale} appName="TC Books" extraRooms={scopeManager.rooms()} />
               </div>
             </section>
           ) : null}

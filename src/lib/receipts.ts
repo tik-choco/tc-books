@@ -5,6 +5,23 @@
 import type { IssuedReceipt, JournalEntry, ReceiptIssueInput } from "../types";
 import { buildQuickEntry } from "./journal";
 
+// Every participant chooses the same original when timestamps tie.
+export function receiptNumberConflicts(receipts: IssuedReceipt[]): Map<string, "original" | "later"> {
+  const first = new Map<number, IssuedReceipt>();
+  const conflicts = new Map<string, "original" | "later">();
+  for (const receipt of receipts) {
+    const previous = first.get(receipt.issueNo);
+    if (!previous) { first.set(receipt.issueNo, receipt); continue; }
+    const delta = Date.parse(receipt.createdAt) - Date.parse(previous.createdAt);
+    const earlier = delta < 0 || delta === 0 && receipt.id < previous.id;
+    const original = earlier ? receipt : previous;
+    first.set(receipt.issueNo, original);
+    conflicts.set(original.id, "original");
+    conflicts.set(earlier ? previous.id : receipt.id, "later");
+  }
+  return conflicts;
+}
+
 export function newReceiptId(): string {
   return crypto.randomUUID();
 }

@@ -71,7 +71,10 @@ export async function getNode(): Promise<InstanceType<typeof MistNode>> {
       });
       node = n;
       return n;
-    })();
+    })().catch(error => {
+      initPromise = null;
+      throw error;
+    });
   }
   return initPromise;
 }

@@ -24,10 +24,15 @@
 import type { Account, AccountType, Book, BookKind, BooksBundle, IssuedReceipt, JournalEntry, JournalLine, MultiBookBundle, ReceiptDraft, ReceiptDraftForm } from "../types";
 import { bytesToDataUrl, dataUrlToBytes } from "./image";
 import { storageAdd, storageGet } from "./mistClient";
-import { METADATA_KEY, readMetadata, recordChanges, recordKey, writeMetadata } from "./vault/metadata";
+import { receiptNumberConflicts } from "./receipts";
+import { newBookRoom, validBookRoom } from "./bookRoom";
+import { FUTURE_WINDOW, METADATA_KEY, readMetadata, recordChanges, recordKey, writeMetadata } from "./vault/metadata";
 import type { RecordKind, Revision } from "./vault/metadata";
-import { cachePart, readPart, VAULT_PART_PREFIX } from "./vault/parts";
+import { cachePart, MAX_PART_BYTES, partId, readPart, VAULT_PART_PREFIX } from "./vault/parts";
+import { advanceHandoff, beginMigration, INDEX_META_KEY, newerHint, readIndexMetadata, revokedBookRooms, sameSetting, scopeInfo, scopeSetting, writeIndexMetadata, type IndexMetadata, type ScopeInfo, type ScopeSetting } from "./vault/indexMetadata";
+import type { IndexRecord } from "./vault/indexRecords";
 import type { ImagePart } from "./vault/parts";
+import type { ScopeConfig } from "@tik-choco/mistvault";
 
 // Legacy (pre-multi-book) unsuffixed keys. Still used as the *prefix* for the
 // namespaced per-book keys (`${LEGACY_ENTRIES_KEY}:${bookId}`) so
@@ -43,7 +48,7 @@ const CHANGE_EVENT = "tc-books-data-changed";
 const ISSUED_RECEIPTS_KEY = "tc-books:issued-receipts-v1";
 const RECEIPT_ISSUER_KEY = "tc-books:receipt-issuer-v1";
 
-const DEFAULT_BOOK_ID = "default";
+export const DEFAULT_BOOK_ID = "default";
 const BOOK_KINDS: BookKind[] = ["household", "circle", "business"];
 
 function entriesKey(bookId: string): string {
@@ -148,7 +153,7 @@ function sanitizeIssuedReceipt(value: unknown): IssuedReceipt | null {
   return receipt;
 }
 
-function sanitizeBook(value: unknown): Book | null {
+function sanitizeBook(value: unknown, fallbackRoomId?: string): Book | null {
   if (!isRecord(value)) return null;
   const id = typeof value.id === "string" ? value.id : "";
   if (!id) return null;
@@ -158,11 +163,13 @@ function sanitizeBook(value: unknown): Book | null {
     name: typeof value.name === "string" ? value.name : "",
     kind,
     createdAt: typeof value.createdAt === "string" ? value.createdAt : new Date().toISOString(),
+    roomId: validBookRoom(value.roomId) ? value.roomId : fallbackRoomId ?? newBookRoom(),
+    shared: value.shared === true,
   };
 }
 
 function defaultBook(): Book {
-  return { id: DEFAULT_BOOK_ID, name: "家計", kind: "household", createdAt: new Date().toISOString() };
+  return { id: DEFAULT_BOOK_ID, name: "家計", kind: "household", createdAt: new Date().toISOString(), roomId: newBookRoom(), shared: false };
 }
 
 function sanitizeReceiptDraftForm(value: unknown): ReceiptDraftForm | null {
@@ -353,6 +360,11 @@ async function hydrateDraft(stored: StoredReceiptDraft): Promise<ReceiptDraft | 
   if (!imageDataUrl && stored.imageCid) {
     try {
       const bytes = await storageGet(stored.imageCid);
+      if (stored.imagePart) {
+        if (bytes.length !== stored.imageSize || bytes.length > MAX_PART_BYTES || await partId(bytes) !== stored.imagePart) return null;
+        try { localStorage.setItem(VAULT_PART_PREFIX + stored.imagePart, stored.imageCid); }
+        catch { /* The image is still available for this load. */ }
+      }
       imageDataUrl = bytesToDataUrl(bytes, stored.imageMime || "image/jpeg");
     } catch (error) {
       console.warn(`tc-books: failed to load receipt draft image ${stored.id}`, error);
@@ -494,11 +506,16 @@ function persistRegistry(registry: BooksRegistry, track = true): boolean {
     if (raw) {
       try { previous = JSON.parse(raw) as Partial<BooksRegistry>; } catch { /* Reset an invalid registry. */ }
     }
-    const oldBooks = Array.isArray(previous?.books) ? previous.books.map(sanitizeBook).filter((book): book is Book => book !== null) : [];
+    const roomIds = new Map(registry.books.map(book => [book.id, book.roomId]));
+    const oldBooks = Array.isArray(previous?.books)
+      ? previous.books.map(value => sanitizeBook(value, roomIds.get(value?.id))).filter((book): book is Book => book !== null)
+      : [];
     withStorageRollback([BOOKS_KEY], () => {
       localStorage.setItem(BOOKS_KEY, JSON.stringify(registry));
       if (track) {
-        recordChanges("book", "", oldBooks.map(value => ({ id: value.id, value })), registry.books.map(value => ({ id: value.id, value })));
+        // Revealing an invite does not edit the ledger name or kind.
+        const versionedBook = ({ id, name, kind, createdAt, roomId }: Book) => ({ id, value: { id, name, kind, createdAt, roomId } });
+        recordChanges("book", "", oldBooks.map(versionedBook), registry.books.map(versionedBook));
         const oldActive = typeof previous?.activeBookId === "string" ? [{ id: "active", value: previous.activeBookId }] : [];
         recordChanges("active", "", oldActive, [{ id: "active", value: registry.activeBookId }]);
       }
@@ -543,6 +560,9 @@ function createDefaultRegistry(): BooksRegistry {
     records.push({ kind: "book", bookId: "", id: DEFAULT_BOOK_ID, updatedAt: 0, deleted: false });
     records.push({ kind: "active", bookId: "", id: "active", updatedAt: 0, deleted: false });
     writeMetadata(records, "restore");
+    const meta = readIndexMetadata();
+    scopeInfo(meta, registry.books[0].roomId).joined = false;
+    writeIndexMetadata(meta);
   } catch (error) {
     console.warn("tc-books: failed to persist record revisions", error);
   }
@@ -570,7 +590,7 @@ function ensureRegistry(): BooksRegistry {
 
   const rawBooksLen = Array.isArray(parsed.books) ? parsed.books.length : -1;
   const sanitizedBooks = Array.isArray(parsed.books)
-    ? parsed.books.map(sanitizeBook).filter((b): b is Book => b !== null)
+    ? parsed.books.map(book => sanitizeBook(book)).filter((b): b is Book => b !== null)
     : [];
   const books = sanitizedBooks.length > 0 ? sanitizedBooks : [defaultBook()];
   const activeBookId =
@@ -579,8 +599,9 @@ function ensureRegistry(): BooksRegistry {
       : books[0].id;
 
   const sanitized: BooksRegistry = { v: 1, books, activeBookId };
-  const changed = sanitizedBooks.length !== rawBooksLen || activeBookId !== parsed.activeBookId;
-  if (changed) persistRegistry(sanitized);
+  const repaired = sanitizedBooks.length !== rawBooksLen || !sanitizedBooks.length || activeBookId !== parsed.activeBookId;
+  const migrated = Array.isArray(parsed.books) && parsed.books.some(book => isRecord(book) && !validBookRoom(book.roomId));
+  if (repaired || migrated) persistRegistry(sanitized, repaired);
   return sanitized;
 }
 
@@ -731,9 +752,15 @@ export function deleteIssuedReceipt(id: string): void {
 
 /** max(issueNo)+1、1件もなければ1 */
 export function nextReceiptIssueNo(): number {
-  const existing = readIssuedReceiptsRaw(getActiveBookId());
-  if (existing.length === 0) return 1;
-  return Math.max(...existing.map((r) => r.issueNo)) + 1;
+  return readIssuedReceiptsRaw(getActiveBookId()).reduce((max, receipt) => Math.max(max, receipt.issueNo), 0) + 1;
+}
+
+export function reissueConflictingReceipt(id: string): void {
+  const bookId = getActiveBookId();
+  const receipts = readIssuedReceiptsRaw(bookId);
+  if (receiptNumberConflicts(receipts).get(id) !== "later") return;
+  const issueNo = nextReceiptIssueNo();
+  persistIssuedReceipts(bookId, receipts.map(receipt => receipt.id === id ? { ...receipt, issueNo } : receipt));
 }
 
 /** 保存が無ければ "" */
@@ -750,7 +777,7 @@ export function subscribeBooks(cb: () => void): () => void {
   function onStorage(event: StorageEvent) {
     if (
       event.key === null ||
-      event.key === BOOKS_KEY ||
+      event.key === BOOKS_KEY || event.key === INDEX_META_KEY ||
       event.key.startsWith(LEGACY_ENTRIES_KEY) ||
       event.key.startsWith(LEGACY_ACCOUNTS_KEY) ||
       event.key.startsWith(LEGACY_DRAFTS_KEY) ||
@@ -829,9 +856,115 @@ export function createBook(name: string, kind: BookKind): Book {
     name,
     kind,
     createdAt: new Date().toISOString(),
+    roomId: newBookRoom(),
+    shared: false,
   };
-  if (persistRegistry({ ...registry, books: [...registry.books, book] })) notifyChanged();
+  try {
+    withStorageRollback([BOOKS_KEY, INDEX_META_KEY], () => {
+      if (!persistRegistry({ ...registry, books: [...registry.books, book] })) throw new Error("Failed to create ledger");
+      const meta = readIndexMetadata();
+      scopeInfo(meta, book.roomId).joined = false;
+      writeIndexMetadata(meta);
+    });
+    notifyChanged();
+  } catch (error) { console.warn("tc-books: failed to create ledger", error); }
   return book;
+}
+
+// An invite creates an empty local book. Its placeholder metadata has no
+// authority in the room until a peer supplies the ledger name and kind.
+export const JOINED_BOOK_EPOCH = new Date(0).toISOString();
+
+export function joinBookByRoomId(roomId: string, placeholderName: string, setting?: ScopeSetting): Book | null {
+  if (!validBookRoom(roomId)) return null;
+  setting = scopeSetting(setting, roomId);
+  const registry = ensureRegistry();
+  const meta = readIndexMetadata();
+  if (revokedBookRooms(meta).has(roomId)) return null;
+  const existing = registry.books.find(book => book.roomId === roomId);
+  function rememberInvite() {
+    const info = scopeInfo(meta, roomId);
+    info.joined ??= true;
+    if (setting && !info.config) {
+      const hint = { ...setting, at: Math.max(Date.now(), (info.setting?.at ?? 0) + 1) };
+      if (newerHint(hint, info.setting)) info.setting = hint;
+    }
+    writeIndexMetadata(meta);
+  }
+  if (existing) {
+    const book = { ...existing, shared: true };
+    const books = registry.books.map(item => item.id === book.id ? book : item);
+    try {
+      withStorageRollback([BOOKS_KEY, INDEX_META_KEY], () => {
+        if (setting) rememberInvite();
+        if (!persistRegistry({ ...registry, books, activeBookId: book.id })) throw new Error("Failed to join ledger");
+      });
+    } catch { return null; }
+    notifyChanged();
+    return book;
+  }
+  const book: Book = { id: crypto.randomUUID(), name: placeholderName, kind: "household", roomId, shared: true, createdAt: JOINED_BOOK_EPOCH };
+  try {
+    withStorageRollback([BOOKS_KEY, INDEX_META_KEY], () => {
+      rememberInvite();
+      if (!persistRegistry({ v: 1, books: [...registry.books, book], activeBookId: book.id })) throw new Error("Failed to join ledger");
+      const records = readMetadata().records.map(record =>
+        record.kind === "book" && record.id === book.id ? { ...record, updatedAt: 0 } : record,
+      );
+      writeMetadata(records, "local");
+    });
+    notifyChanged();
+    return book;
+  } catch { return null; }
+}
+
+export function bookIndexRecord(book: Book, updatedAt: number, info: ScopeInfo | undefined, latestEdit: number | undefined, baseline: number, forBackup = false): IndexRecord {
+  const contentAt = Math.max(info?.contentAt ?? 0, latestEdit ?? unversionedContentAt(book.id, baseline));
+  const known = contentAt > 0 || !info?.joined || info.contentAt !== undefined || info.checkpoint || info.checkpointSeq;
+  const checkpoint = info?.checkpoint;
+  const current = info?.config ? { cfg: info.config } : info?.setting && { hint: info.setting };
+  const currentCheckpoint = sameSetting(info?.config ?? info?.setting, checkpoint?.cfg ?? checkpoint?.hint) ? checkpoint : undefined;
+  return { kind: "book", bookId: "", id: book.id, value: book, updatedAt, ...(known && { contentAt }),
+    ...(forBackup ? checkpoint : { ...current, ...(currentCheckpoint && { checkpointSeq: currentCheckpoint.checkpointSeq }),
+      ...(currentCheckpoint?.checkpointAt !== undefined && { checkpointAt: currentCheckpoint.checkpointAt }) }) };
+}
+
+export function setBookSharing(id: string, shared: boolean, inherited?: ScopeSetting | ScopeConfig): boolean {
+  const registry = ensureRegistry();
+  const book = registry.books.find(book => book.id === id);
+  if (!book) return false;
+  if (Boolean(book.shared) === shared) return true;
+  if (!shared && readIndexMetadata().scopes.find(s => s.roomId === book.roomId)?.pendingMigration) return false;
+  const replacement = { ...book, shared, roomId: shared ? book.roomId : newBookRoom() };
+  const books = registry.books.map(item => item.id === id ? replacement : item);
+  try {
+    withStorageRollback([BOOKS_KEY, INDEX_META_KEY], () => {
+      if (!shared) {
+        const meta = readIndexMetadata();
+        const old = scopeInfo(meta, book.roomId);
+        if (inherited && "by" in inherited && inherited.rev > 0 && !old.config) old.config = inherited;
+        const next = scopeInfo(meta, replacement.roomId);
+        advanceHandoff(next);
+        next.joined = false;
+        const effective = inherited ?? old.config ?? old.setting;
+        if (effective) next.setting = { mode: effective.mode, room: effective.room };
+        next.deletion = old.deletion;
+        next.contentAt = old.contentAt;
+        const { records, baseline } = readMetadata();
+        const revision = records.find(r => r.kind === "book" && r.id === id);
+        const latestEdit = records.reduce<number | undefined>((last, r) =>
+          r.bookId === id && !r.deleted ? Math.max(last ?? 0, r.updatedAt) : last, undefined);
+        const updatedAt = revision?.deleted ? Math.max(revision.updatedAt, latestEdit ?? 0)
+          : revision?.updatedAt ?? Math.max(baseline, Date.parse(book.createdAt));
+        const previous = bookIndexRecord(book, updatedAt, old, latestEdit, baseline, true);
+        (meta.pendingRotations ??= []).push({ oldRoomId: book.roomId, newRoomId: replacement.roomId, at: Date.now(), previous });
+        writeIndexMetadata(meta);
+      }
+      if (!persistRegistry({ ...registry, books })) throw new Error("Failed to update sharing");
+    });
+  } catch { return false; }
+  notifyChanged();
+  return true;
 }
 
 export function renameBook(id: string, name: string): void {
@@ -866,6 +999,8 @@ export function deleteBook(id: string): void {
   }
   const books = registry.books.filter((b) => b.id !== id);
   if (books.length === registry.books.length) return; // unknown id: no-op
+  const roomId = registry.books.find(b => b.id === id)!.roomId;
+  if (readIndexMetadata().scopes.find(s => s.roomId === roomId)?.pendingMigration) return;
 
   const activeBookId = registry.activeBookId === id ? books[0].id : registry.activeBookId;
   const oldEntries = readEntriesRaw(id);
@@ -874,9 +1009,13 @@ export function deleteBook(id: string): void {
   const oldReceipts = readIssuedReceiptsRaw(id);
   const oldIssuer = safeGetItem(receiptIssuerKey(id)) === null ? [] : [{ id: "issuer", value: readReceiptIssuerNameRaw(id) }];
   try {
-    const keys = [BOOKS_KEY, entriesKey(id), accountsKey(id), draftsKey(id), issuedReceiptsKey(id), receiptIssuerKey(id)];
+    const keys = [BOOKS_KEY, INDEX_META_KEY, entriesKey(id), accountsKey(id), draftsKey(id), issuedReceiptsKey(id), receiptIssuerKey(id)];
     withStorageRollback(keys, () => {
       if (!persistRegistry({ v: 1, books, activeBookId })) throw new Error("Failed to update books registry");
+      const deletion = readMetadata().records.find(r => r.kind === "book" && r.id === id && r.deleted)!;
+      const meta = readIndexMetadata();
+      scopeInfo(meta, roomId).deletion = { id, deletedAt: deletion.updatedAt };
+      writeIndexMetadata(meta);
       localStorage.removeItem(entriesKey(id));
       localStorage.removeItem(accountsKey(id));
       localStorage.removeItem(draftsKey(id));
@@ -899,10 +1038,10 @@ export function loadMultiBookBundle(): MultiBookBundle {
   const { books } = ensureRegistry();
   return {
     v: 2,
-    books: books.map((book) => ({
-      book,
-      entries: sortEntries(readEntriesRaw(book.id)),
-      customAccounts: readAccountsRaw(book.id),
+    books: books.map(({ id, name, kind, createdAt }) => ({
+      book: { id, name, kind, createdAt },
+      entries: sortEntries(readEntriesRaw(id)),
+      customAccounts: readAccountsRaw(id),
     })),
     exportedAt: new Date().toISOString(),
   };
@@ -925,9 +1064,35 @@ export interface VaultStoreData {
   data: VaultStoreBook[];
 }
 
-export async function readVaultStore(extraBookIds: string[]): Promise<VaultStoreData> {
+// On the first v2 startup an existing installation may have local v1 data
+// even before it links or downloads a personal checkpoint.
+export function initializeIndexMigration(): void {
+  const books = loadBooks();
+  const meta = readIndexMetadata();
+  if (meta.initialized) return;
+  const revisions = readMetadata().records;
+  const withChildren = new Set(revisions.map(r => r.bookId).filter(Boolean));
+  const rotating = new Set(meta.pendingRotations?.map(edge => edge.newRoomId));
+  for (const book of books) {
+    if (rotating.has(book.roomId)) continue;
+    const keys = [entriesKey(book.id), accountsKey(book.id), draftsKey(book.id), issuedReceiptsKey(book.id), receiptIssuerKey(book.id)];
+    if (withChildren.has(book.id) || keys.some(key => localStorage.getItem(key) !== null)) {
+      beginMigration(scopeInfo(meta, book.roomId));
+    }
+  }
+  meta.initialized = true;
+  writeIndexMetadata(meta);
+}
+
+export function readVaultRegistry(): VaultStoreData {
+  const { books, activeBookId } = ensureRegistry();
+  return { books, activeBookId, data: [] };
+}
+
+export async function readVaultStore(extraBookIds: string[], scopeBookId?: string, strictImages = scopeBookId === undefined): Promise<VaultStoreData> {
   const registry = ensureRegistry();
-  const ids = new Set([...registry.books.map(book => book.id), ...extraBookIds]);
+  const books = scopeBookId === undefined ? registry.books : registry.books.filter(book => book.id === scopeBookId);
+  const ids = new Set([...books.map(book => book.id), ...extraBookIds]);
   const captured = [...ids].map(bookId => ({
     bookId,
     entries: readEntriesRaw(bookId),
@@ -970,17 +1135,70 @@ export async function readVaultStore(extraBookIds: string[]): Promise<VaultStore
       const { id, stage, imageName, form, createdAt, updatedAt } = draft;
       return { id, stage, imageName, form, createdAt, updatedAt, ...image };
     }));
-    if (drafts.some(draft => draft === null)) throw new Error("A receipt draft image could not be read");
-    return { ...book, drafts: drafts as VaultStoreDraft[] };
+    if (strictImages && drafts.some(draft => draft === null)) throw new Error("A receipt draft image could not be read");
+    return { ...book, drafts: drafts.filter(draft => draft !== null) as VaultStoreDraft[] };
   }));
-  return { books: registry.books, activeBookId: registry.activeBookId, data };
+  return { books, activeBookId: registry.activeBookId, data };
 }
 
-export async function prepareVaultStore(data: VaultStoreData, revisions: Revision[], expected: Revision[]): Promise<() => void> {
+export function draftTimesForBook(bookId: string): Map<string, number> {
+  return new Map(readDraftsRawSync(bookId).map(draft => [draft.id, Date.parse(draft.updatedAt) || 0]));
+}
+
+// Existing installations can have collections predating per-record revisions.
+export function unversionedContentAt(bookId: string, baseline: number): number {
+  let latest = 0;
+  const ceiling = Date.now() + FUTURE_WINDOW;
+  function include(date: string) {
+    const stamp = Date.parse(date);
+    latest = Math.max(latest, baseline, stamp >= 0 && stamp <= ceiling ? stamp : 0);
+  }
+  for (const entry of readEntriesRaw(bookId)) include(entry.updatedAt);
+  for (const draft of readDraftsRawSync(bookId)) include(draft.updatedAt);
+  for (const receipt of readIssuedReceiptsRaw(bookId)) include(receipt.createdAt);
+  if (readAccountsRaw(bookId).length || safeGetItem(receiptIssuerKey(bookId)) !== null) latest = Math.max(latest, baseline);
+  return latest;
+}
+
+export function draftCidsForBook(bookId: string): Map<string, string> {
+  const cids = new Map<string, string>();
+  for (const draft of readDraftsRawSync(bookId)) {
+    if (!draft.imagePart) continue;
+    const cid = draft.imageCid ?? safeGetItem(VAULT_PART_PREFIX + draft.imagePart);
+    if (cid) cids.set(draft.imagePart, cid);
+  }
+  return cids;
+}
+
+export function* draftPartCids(part: string): Generator<string> {
+  for (const book of loadBooks()) {
+    for (const draft of readDraftsRawSync(book.id)) {
+      if (draft.imagePart === part && draft.imageCid) yield draft.imageCid;
+    }
+  }
+}
+
+interface VaultStoreScope {
+  bookId: string;
+  roomId: string;
+  cids: ReadonlyMap<string, string>;
+  deletedThrough?: number;
+  unreadableDrafts: ReadonlySet<string>;
+}
+
+export async function prepareVaultStore(
+  data: VaultStoreData, revisions: Revision[], expected: Revision[], target?: VaultStoreScope | "index",
+  indexChange?: { metadata: IndexMetadata; dataIds: string[]; cids: ReadonlyMap<string, string> },
+): Promise<() => void> {
+  const indexOnly = target === "index";
+  const scope = indexOnly ? undefined : target;
   const prepared = await Promise.all(data.data.map(async book => ({
     ...book,
     drafts: await Promise.all(book.drafts.map(async draft => {
-      if ("imagePart" in draft) return { ...draft };
+      if ("imagePart" in draft) {
+        const imageCid = (scope ?? indexChange)?.cids.get(draft.imagePart);
+        return { ...draft, ...(imageCid ? { imageCid } : {}) };
+      }
       const decoded = dataUrlToBytes(draft.imageDataUrl);
       const image = { cid: await storageAdd(decoded.bytes), mime: decoded.mime };
       const stored: StoredReceiptDraft = {
@@ -993,11 +1211,13 @@ export async function prepareVaultStore(data: VaultStoreData, revisions: Revisio
   })));
 
   return () => {
-    const ids = new Set([
-      ...ensureRegistry().books.map(book => book.id),
+    const registry = ensureRegistry();
+    if (scope && !registry.books.some(book => book.id === scope.bookId && book.roomId === scope.roomId)) return;
+    const ids = indexOnly ? indexChange?.dataIds ?? [] : scope ? [scope.bookId] : [...new Set([
+      ...registry.books.map(book => book.id),
       ...readMetadata().records.map(record => record.bookId).filter(Boolean),
       ...prepared.map(book => book.bookId),
-    ]);
+    ])];
     const byId = new Map(prepared.map(book => [book.bookId, book]));
     const writes = new Map<string, string | null>();
     writes.set(BOOKS_KEY, JSON.stringify({ v: 1, books: data.books, activeBookId: data.activeBookId }));
@@ -1022,6 +1242,15 @@ export async function prepareVaultStore(data: VaultStoreData, revisions: Revisio
       }
       return [...result.values()];
     };
+    if (indexChange) writes.set(INDEX_META_KEY, JSON.stringify(indexChange.metadata));
+    if (scope?.deletedThrough !== undefined) {
+      const meta = readIndexMetadata();
+      const info = scopeInfo(meta, scope.roomId);
+      if (scope.deletedThrough > (info.deletion?.deletedAt ?? -1)) {
+        info.deletion = { id: scope.bookId, deletedAt: scope.deletedThrough };
+        writes.set(INDEX_META_KEY, JSON.stringify(meta));
+      }
+    }
     const order = [...writes].sort(([a, av], [b, bv]) => {
       const delta = (key: string, value: string | null) => (value?.length ?? 0) - (safeGetItem(key)?.length ?? 0);
       return delta(b, bv) - delta(a, av);
@@ -1033,9 +1262,18 @@ export async function prepareVaultStore(data: VaultStoreData, revisions: Revisio
         let value = planned;
         if (key === BOOKS_KEY) {
           const registry = ensureRegistry();
-          const books = preserve("book", "", data.books, registry.books, metadata);
+          let books = preserve("book", "", data.books, registry.books, metadata);
+          if (scope) {
+            const book = books.find(book => book.id === scope.bookId);
+            books = registry.books.map(current => current.id === scope.bookId && book
+              ? { ...book, roomId: current.roomId, shared: current.shared }
+              : current);
+          } else if (!indexOnly) {
+            const disclosed = new Map(registry.books.filter(book => book.shared).map(book => [book.id, book.roomId]));
+            books = books.map(book => disclosed.get(book.id) === book.roomId ? { ...book, shared: true } : book);
+          }
           const active = metadata.find(record => record.kind === "active");
-          const activeBookId = active && changed(active) ? registry.activeBookId : data.activeBookId;
+          const activeBookId = scope || (active && changed(active)) ? registry.activeBookId : data.activeBookId;
           value = JSON.stringify({ v: 1, books, activeBookId: books.some(book => book.id === activeBookId) ? activeBookId : books[0]?.id });
         } else {
           for (const id of ids) {
@@ -1047,7 +1285,22 @@ export async function prepareVaultStore(data: VaultStoreData, revisions: Revisio
             if (key === entriesKey(id)) value = collection("entry", "entries", book?.entries ?? [], readEntriesRaw(id));
             if (key === accountsKey(id)) value = collection("account", "accounts", book?.accounts ?? [], readAccountsRaw(id));
             if (key === issuedReceiptsKey(id)) value = collection("receipt", "receipts", book?.receipts ?? [], readIssuedReceiptsRaw(id));
-            if (key === draftsKey(id)) value = collection("draft", "drafts", book?.drafts ?? [], readDraftsRawSync(id));
+            if (key === draftsKey(id)) {
+              const drafts = readDraftsRawSync(id);
+              const cids = new Map(drafts.map(draft => [draft.imagePart, draft.imageCid]));
+              let next: StoredReceiptDraft[] = (book?.drafts ?? []).map(draft => {
+                const imageCid = "imageCid" in draft ? draft.imageCid : cids.get(draft.imagePart);
+                return imageCid ? { ...draft, imageCid } : draft;
+              });
+              if (scope) {
+                const known = new Set(next.map(draft => draft.id));
+                // A legacy local image can temporarily be unavailable during collection.
+                // Keep its draft unless the scope actually carries a winning deletion.
+                next = [...next, ...drafts.filter(draft => scope.unreadableDrafts.has(draft.id) && !known.has(draft.id)
+                  && !incoming.get(recordKey({ kind: "draft", bookId: id, id: draft.id }))?.deleted)];
+              }
+              value = collection("draft", "drafts", next, drafts);
+            }
             if (key === receiptIssuerKey(id)) {
               const issuer = metadata.find(record => record.kind === "issuer" && record.bookId === id);
               if (issuer && changed(issuer)) value = safeGetItem(key);
@@ -1059,10 +1312,11 @@ export async function prepareVaultStore(data: VaultStoreData, revisions: Revisio
       }
       for (const revision of readMetadata().records) {
         // A local tombstone survives even if the incoming snapshot omitted it.
-        if (changed(revision) || (revision.deleted && !incoming.has(recordKey(revision)))) incoming.set(recordKey(revision), revision);
+        const key = recordKey(revision);
+        if (changed(revision) || (scope && !incoming.has(key)) || (indexOnly && revision.bookId && !ids.includes(revision.bookId)) || (revision.deleted && !incoming.has(key) && !(indexOnly && ids.includes(revision.bookId)))) incoming.set(key, revision);
       }
-      writeMetadata([...incoming.values()], "restore");
+      writeMetadata([...incoming.values()], scope ? "local" : "restore");
     });
-    notifyChanged("vault");
+    notifyChanged(scope ? "local" : "vault");
   };
 }

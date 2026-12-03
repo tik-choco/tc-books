@@ -12,6 +12,7 @@ import {
   loadIssuedReceipts,
   loadReceiptIssuerName,
   nextReceiptIssueNo,
+  reissueConflictingReceipt,
   saveReceiptIssuerName,
   subscribeBooks,
   upsertEntry,
@@ -22,18 +23,20 @@ import {
   buildReceiptJournalEntry,
   formatPayerName,
   formatReceiptNo,
+  receiptNumberConflicts,
   formatYen,
   validateReceiptInput,
 } from "../lib/receipts";
 import { downloadBlob, receiptPngFileName, receiptSheetToPngBlob } from "../lib/receiptImage";
 import { paymentMethods, quickIncomeCategories } from "../lib/accounts";
 import { todayYmd, validateEntry } from "../lib/journal";
+import { LEDGER_MESSAGES } from "../lib/ledgerMessages";
 import { ReceiptPrintable } from "../components/ReceiptPrintable";
 import { useLocale } from "../lib/locale";
 import { messages } from "../lib/messages";
 import "../styles/receipts.css";
 
-type ModalState = { kind: "form" } | { kind: "preview"; receipt: IssuedReceipt } | null;
+type ModalState = { kind: "form" } | { kind: "preview"; id: string } | null;
 
 function triggerPrint() {
   document.body.classList.add("receipt-printing");
@@ -49,18 +52,30 @@ function triggerPrint() {
 }
 
 export function ReceiptsView(): JSX.Element {
-  const t = messages[useLocale()];
+  const locale = useLocale();
+  const t = messages[locale];
   const [receipts, setReceipts] = useState<IssuedReceipt[]>(() => loadIssuedReceipts());
   const [modal, setModal] = useState<ModalState>(null);
 
   useEffect(() => subscribeBooks(() => setReceipts(loadIssuedReceipts())), []);
+
+  const conflicts = useMemo(() => receiptNumberConflicts(receipts), [receipts]);
+  const preview = modal?.kind === "preview" ? receipts.find(r => r.id === modal.id) : undefined;
+  const ledgerText = LEDGER_MESSAGES[locale];
+  function conflictNotice(receipt: IssuedReceipt) {
+    const conflict = conflicts.get(receipt.id);
+    return conflict && <span class="rv-number-conflict">
+      <strong>{ledgerText.receiptConflict}</strong>
+      {conflict === "later" && <button type="button" class="rv-inline-btn" onClick={() => reissueConflictingReceipt(receipt.id)}>{ledgerText.reissueReceipt}</button>}
+    </span>;
+  }
 
   function openForm() {
     setModal({ kind: "form" });
   }
 
   function openPreview(receipt: IssuedReceipt) {
-    setModal({ kind: "preview", receipt });
+    setModal({ kind: "preview", id: receipt.id });
   }
 
   function closeModal() {
@@ -76,7 +91,7 @@ export function ReceiptsView(): JSX.Element {
   }
 
   function handleIssued(receipt: IssuedReceipt) {
-    setModal({ kind: "preview", receipt });
+    setModal({ kind: "preview", id: receipt.id });
   }
 
   return (
@@ -117,7 +132,7 @@ export function ReceiptsView(): JSX.Element {
               <tbody>
                 {receipts.map((r) => (
                   <tr key={r.id}>
-                    <td class="rv-no">{formatReceiptNo(r.issueNo)}</td>
+                    <td class="rv-no">{formatReceiptNo(r.issueNo)}{conflictNotice(r)}</td>
                     <td class="rv-date">{r.issueDate}</td>
                     <td>{formatPayerName(r.payerName)}</td>
                     <td class="num">{formatYen(r.amount)}</td>
@@ -160,7 +175,7 @@ export function ReceiptsView(): JSX.Element {
       </div>
 
       {modal?.kind === "form" ? <ReceiptIssueForm onClose={closeModal} onIssued={handleIssued} /> : null}
-      {modal?.kind === "preview" ? <ReceiptPreviewModal receipt={modal.receipt} onClose={closeModal} /> : null}
+      {preview && <ReceiptPreviewModal receipt={preview} conflict={conflictNotice(preview)} onClose={closeModal} />}
     </div>
   );
 }
@@ -360,7 +375,7 @@ function ReceiptIssueForm(props: { onClose: () => void; onIssued: (receipt: Issu
   );
 }
 
-function ReceiptPreviewModal(props: { receipt: IssuedReceipt; onClose: () => void }): JSX.Element {
+function ReceiptPreviewModal(props: { receipt: IssuedReceipt; conflict?: JSX.Element; onClose: () => void }): JSX.Element {
   const { receipt, onClose } = props;
   const pointerDownOnOverlay = useRef(false);
   const sheetWrapRef = useRef<HTMLDivElement>(null);
@@ -418,6 +433,7 @@ function ReceiptPreviewModal(props: { receipt: IssuedReceipt; onClose: () => voi
         </div>
 
         <div class="rv-modal-body rv-preview-body">
+          {props.conflict}
           <div ref={sheetWrapRef}>
             <ReceiptPrintable receipt={receipt} />
           </div>

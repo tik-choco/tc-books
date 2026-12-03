@@ -638,3 +638,11 @@
     align-items: flex-start;
   }
 }
+
+.rv-number-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+}

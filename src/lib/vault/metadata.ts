@@ -1,3 +1,5 @@
+import { readIndexMetadata } from "./indexMetadata";
+
 export type RecordKind = "book" | "active" | "entry" | "account" | "issuer" | "receipt" | "draft";
 
 export interface RecordId {
@@ -23,6 +25,9 @@ export const METADATA_KEY = "tc-books:vault-metadata-v1";
 export const TOMBSTONE_AGE = 90 * 24 * 60 * 60 * 1000;
 export const MAX_TIME = Number.MAX_SAFE_INTEGER;
 export const FUTURE_WINDOW = 366 * 24 * 60 * 60 * 1000;
+export function clampStamp(value: unknown, ceiling: number): number {
+  return typeof value === "number" && !Number.isNaN(value) ? Math.max(0, Math.min(ceiling, Math.trunc(value))) : 0;
+}
 const kinds: RecordKind[] = ["book", "active", "entry", "account", "issuer", "receipt", "draft"];
 
 export function recordKey(record: RecordId): string {
@@ -65,21 +70,35 @@ export function recordChanges(kind: RecordKind, bookId: string, before: Array<{ 
   const changed = [...ids].filter(id => oldValues.get(id) !== newValues.get(id));
   if (!changed.length) return;
   const metadata = initializeMetadata();
-  let latest = Math.max(metadata.clock, metadata.baseline);
-  for (const item of [...before, ...after]) {
-    if (!item.value || typeof item.value !== "object") continue;
-    const value = item.value as { createdAt?: unknown; updatedAt?: unknown };
-    for (const field of [value.createdAt, value.updatedAt]) {
-      if (typeof field !== "string") continue;
-      const time = Date.parse(field);
-      if (Number.isSafeInteger(time) && time >= 0 && time < MAX_TIME) latest = Math.max(latest, time);
-    }
-  }
-  const time = Math.min(MAX_TIME, Math.max(Date.now(), latest + 1));
+  const now = Date.now();
   const records = new Map(metadata.records.map(r => [recordKey(r), r]));
-  for (const id of changed) {
-    const revision: Revision = { kind, bookId, id, updatedAt: time, deleted: !newValues.has(id) };
-    records.set(recordKey(revision), revision);
+  function embeddedTime(value: unknown) {
+    if (!value || typeof value !== "object") return 0;
+    const dates = value as { createdAt?: unknown; updatedAt?: unknown };
+    let latest = 0;
+    for (const field of [dates.createdAt, dates.updatedAt]) {
+      const time = typeof field === "string" ? Date.parse(field) : NaN;
+      if (time >= 0 && time <= now + FUTURE_WINDOW) latest = Math.max(latest, time);
+    }
+    return latest;
   }
-  localStorage.setItem(METADATA_KEY, JSON.stringify({ v: 1, baseline: metadata.baseline, clock: time, change: "local", records: [...records.values()] } satisfies Metadata));
+  const oldItems = new Map(before.map(item => [item.id, item.value]));
+  const newItems = new Map(after.map(item => [item.id, item.value]));
+  let clock = metadata.clock;
+  for (const id of changed) {
+    const key = recordKey({ kind, bookId, id });
+    const old = oldItems.get(id);
+    const fallback = oldItems.has(id) ? Math.max(metadata.baseline, embeddedTime(old)) : -1;
+    let previous = records.get(key)?.updatedAt ?? fallback;
+    if (kind === "book" && !newItems.has(id)) {
+      for (const r of records.values()) if (r.bookId === id) previous = Math.max(previous, r.updatedAt);
+      const room = (old as { roomId?: string })?.roomId;
+      const info = readIndexMetadata().scopes.find(s => s.roomId === room);
+      previous = Math.max(previous, info?.contentAt ?? 0);
+    }
+    const updatedAt = Math.min(MAX_TIME, Math.max(now, previous + 1, embeddedTime(newItems.get(id))));
+    records.set(key, { kind, bookId, id, updatedAt, deleted: !newValues.has(id) });
+    clock = Math.max(clock, updatedAt);
+  }
+  localStorage.setItem(METADATA_KEY, JSON.stringify({ ...metadata, clock, change: "local", records: [...records.values()] } satisfies Metadata));
 }
