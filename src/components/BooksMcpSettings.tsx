@@ -3,7 +3,7 @@ import type { ProviderStatus } from "@tik-choco/mistlib-mcp";
 import { useLocale } from "../lib/locale";
 import { currentBooksMcp, disableBooksMcp, enableBooksMcp } from "../lib/mcpProvider";
 
-const labels = {
+export const booksMcpLabels = {
   ja: {
     description: "mistl とペアリングして承認すると、接続先が帳簿、残高、レポートを読み取れます。仕訳の追加は毎回確認します。",
     pairingHint: "mistl mcp pair に表示されたワンタイムコードを入力してください。",
@@ -28,7 +28,7 @@ const labels = {
 };
 
 export function BooksMcpSettings() {
-  const copy = labels[useLocale()];
+  const copy = booksMcpLabels[useLocale()];
   const [provider, setProvider] = useState(currentBooksMcp);
   const [status, setStatus] = useState<ProviderStatus>({ state: "unpaired" });
   const [code, setCode] = useState("");

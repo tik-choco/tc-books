@@ -1,7 +1,10 @@
 import { expect, it } from "vitest";
+import type { BookKind } from "../types";
+import { standardAccountsFor } from "./accounts";
 import { AI_MESSAGES } from "./llmMessages";
 import { resolveLocale } from "./locale";
-import { messages } from "./messages";
+import { accountLabels, messages } from "./messages";
+import { booksMcpLabels } from "../components/BooksMcpSettings";
 import { quickEntryMessages } from "../views/quickEntryValidation";
 
 it.each([
@@ -19,9 +22,25 @@ it.each([
   expect(resolveLocale(saved, browser)).toBe(expected);
 });
 
-it.each([messages, quickEntryMessages, AI_MESSAGES])("has the same message keys across the display languages", (dictionary) => {
+it.each([
+  ["messages", messages],
+  ["quick entry messages", quickEntryMessages],
+  ["AI messages", AI_MESSAGES],
+  ["Books MCP settings labels", booksMcpLabels],
+])("%s have the same keys in ja, en and zh-CN", (_name, dictionary) => {
   const japaneseKeys = Object.keys(dictionary.ja).sort();
   for (const locale of ["en", "zh-CN"] as const) {
-    expect(Object.keys(dictionary[locale]).sort()).toEqual(japaneseKeys);
+    const keys = Object.keys(dictionary[locale]).sort();
+    expect(
+      { missing: japaneseKeys.filter((key) => !keys.includes(key)), extra: keys.filter((key) => !japaneseKeys.includes(key)) },
+      `${locale} keys differ from ja`,
+    ).toEqual({ missing: [], extra: [] });
   }
+});
+
+it.each<BookKind>(["household", "circle", "business"])("has en and zh-CN names for every built-in %s account", (kind) => {
+  const missing = standardAccountsFor(kind)
+    .filter((account) => !accountLabels[account.id]?.en || !accountLabels[account.id]?.["zh-CN"])
+    .map((account) => account.id);
+  expect(missing).toEqual([]);
 });
