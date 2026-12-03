@@ -16,13 +16,14 @@ import {
   TrendingDown,
   TrendingUp,
 } from "lucide-preact";
-import type { JournalEntry } from "../types";
-import { loadEntries, subscribeBooks, upsertEntry } from "../lib/store";
+import type { Account, JournalEntry } from "../types";
+import { getActiveBook, loadEntries, subscribeBooks, upsertEntry } from "../lib/store";
 import {
   accountById,
   paymentMethods,
   quickExpenseCategories,
   quickIncomeCategories,
+  standardAccountsFor,
 } from "../lib/accounts";
 import { buildQuickEntry, entryDebitTotal, todayYmd, validateEntry } from "../lib/journal";
 import type { QuickEntryInput } from "../lib/journal";
@@ -31,7 +32,7 @@ import { ReceiptImportButton } from "../components/ReceiptImport";
 import { suggestEntry } from "../lib/suggest";
 import type { SuggestAccountOption } from "../lib/suggest";
 import { useLocale } from "../lib/locale";
-import { messages } from "../lib/messages";
+import { messages, quickAccountLabels } from "../lib/messages";
 import { parseQuickAmount, quickEntryMessages, type QuickField } from "./quickEntryValidation";
 import "../styles/home.css";
 
@@ -102,7 +103,18 @@ export function HomeView(): JSX.Element {
   const formId = useId();
   const [formError, setFormError] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState<boolean>(false);
-  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<{
+    key: "suggestCategoryMissing" | "suggestCategoryFailed";
+    detail?: string;
+  } | null>(null);
+
+  const standardAccounts = standardAccountsFor(getActiveBook().kind);
+
+  function quickAccountName(account: Account) {
+    return locale === "ja" || !standardAccounts.includes(account)
+      ? account.name
+      : quickAccountLabels[account.id]?.[locale] ?? account.name;
+  }
 
   const categories = kind === "expense" ? quickExpenseCategories() : quickIncomeCategories();
   const methods = paymentMethods();
@@ -183,14 +195,14 @@ export function HomeView(): JSX.Element {
         setKind(categoryAccount.type === "expense" ? "expense" : "income");
         setCategoryId(categoryAccount.id);
       } else {
-        setAiError("カテゴリを推定できませんでした。読み取れた項目のみ反映したので、カテゴリは手動で選んでください");
+        setAiError({ key: "suggestCategoryMissing" });
       }
       if (methodAccount) setMethodId(methodAccount.id);
       if (suggestion.amount !== null) setAmount(String(suggestion.amount));
       if (suggestion.date !== null) setDate(suggestion.date);
       if (suggestion.description !== null) setMemo(suggestion.description);
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : "AIによる振り分けに失敗しました");
+      setAiError({ key: "suggestCategoryFailed", detail: err instanceof Error ? err.message : undefined });
     } finally {
       setAiLoading(false);
     }
@@ -214,7 +226,7 @@ export function HomeView(): JSX.Element {
       amount: amountValue,
       categoryAccountId: effectiveCategoryId,
       methodAccountId: effectiveMethodId,
-      description: memo.trim() || categoryAccount?.name || (kind === "expense" ? "支出" : "収入"),
+      description: memo.trim() || categoryAccount?.name || messages.ja[kind],
     };
     const entry = buildQuickEntry(input);
     const errors = validateEntry(entry);
@@ -302,7 +314,7 @@ export function HomeView(): JSX.Element {
             {t.quickEntry}
           </h2>
           <ReceiptImportButton
-            label="レシートを撮って読み取る"
+            label={t.scanReceipt}
             onCreated={() => setEntries(loadEntries())}
           />
         </div>
@@ -362,7 +374,7 @@ export function HomeView(): JSX.Element {
                   class={`home-chip${c.id === effectiveCategoryId ? " home-chip-active" : ""}`}
                   onClick={() => setCategoryId(c.id)}
                 >
-                  {c.name}
+                  {quickAccountName(c)}
                 </button>
               ))}
             </div>
@@ -381,7 +393,7 @@ export function HomeView(): JSX.Element {
               >
                 {methods.map((m) => (
                   <option value={m.id} key={m.id}>
-                    {m.name}
+                    {quickAccountName(m)}
                   </option>
                 ))}
               </select>
@@ -395,10 +407,10 @@ export function HomeView(): JSX.Element {
           </div>
 
           <label class="home-field">
-            <span class="home-field-label">メモ（任意）</span>
+            <span class="home-field-label">{t.quickMemo}</span>
             <input
               type="text"
-              placeholder="例）スーパーで買い物"
+              placeholder={t.quickMemoPlaceholder}
               value={memo}
               onInput={(e) => {
                 setMemo(e.currentTarget.value);
@@ -415,12 +427,12 @@ export function HomeView(): JSX.Element {
               onClick={handleAiAssist}
             >
               <Sparkles size={16} />
-              <span>{aiLoading ? "AIが考えています…" : "AIで振り分け"}</span>
+              <span>{aiLoading ? t.suggestingCategory : t.suggestCategory}</span>
             </button>
           </div>
-          {aiError && <p class="home-form-error">{aiError}</p>}
+          {aiError && <p class="home-form-error">{(locale === "ja" ? aiError.detail : undefined) ?? t[aiError.key]}</p>}
 
-          {formError && <p class="home-form-error">{formError}</p>}
+          {formError && <p class="home-form-error">{locale === "ja" ? formError : t.quickEntryFailed}</p>}
 
           <button type="submit" class="home-submit-btn">
             {t.add}

@@ -112,3 +112,52 @@ it("updates quick entry labels and a visible error when the language changes", (
     document.documentElement.lang = previousLang;
   }
 });
+
+it.each([
+  {
+    locale: "en",
+    labels: ["Amount", "Category", "Payment method", "Date", "Memo (optional)"],
+    buttons: ["Expense", "Income", "Groceries", "Suggest a category with AI", "Add"],
+    receipt: "Scan a receipt",
+    cash: "Cash",
+    memo: "e.g. Groceries at the supermarket",
+    receiving: "Receiving account",
+    salary: "Salary",
+    japanese: /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u,
+  },
+  {
+    locale: "zh-CN",
+    labels: ["金额", "类别", "付款方式", "日期", "备注（可选）"],
+    buttons: ["支出", "收入", "食品杂货", "使用 AI 推荐类别", "添加"],
+    receipt: "扫描收据",
+    cash: "现金",
+    memo: "例如：在超市买菜",
+    receiving: "收款账户",
+    salary: "工资",
+    japanese: /[\p{Script=Hiragana}\p{Script=Katakana}]|収入|金額|日付|追加|現金|食費|給与/u,
+  },
+])("renders quick entry in $locale for expenses and income", ({
+  locale, labels, buttons, receipt, cash, memo, receiving, salary, japanese,
+}) => {
+  const previousLang = document.documentElement.lang;
+  try {
+    act(() => setLocale(locale));
+    const card = root.querySelector(".home-quick-card")!;
+    const form = card.querySelector("form")!;
+    const textOf = (element: Element) => element.textContent?.trim();
+
+    expect([...form.querySelectorAll(".home-field-label")].map(textOf)).toEqual(labels);
+    expect([...form.querySelectorAll("button")].map(textOf)).toEqual(expect.arrayContaining(buttons));
+    expect(card.querySelector(".home-quick-header button")?.textContent).toContain(receipt);
+    expect(form.querySelector('option[value="cash"]')?.textContent).toBe(cash);
+    expect(form.querySelector("label.home-field input")?.getAttribute("placeholder")).toBe(memo);
+    expect(form.textContent).not.toMatch(japanese);
+
+    act(() => form.querySelectorAll("button")[1].click());
+    expect(form.querySelector("select")?.labels?.[0]?.textContent?.trim()).toBe(receiving);
+    expect(form.querySelector(".home-chip")?.textContent?.trim()).toBe(salary);
+    expect(form.textContent).not.toMatch(japanese);
+  } finally {
+    document.documentElement.lang = previousLang;
+  }
+});

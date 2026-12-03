@@ -33,8 +33,8 @@ Serve the generated `dist` directory with a local static web server and open the
 You can change the display language in **Settings**.
 
 1. Close the welcome dialog or follow the setup tour. Receipt recognition can be configured later in Settings.
-2. On **家計簿** (Household Book), choose **支出** (Expense) or **収入** (Income). Enter an amount in whole yen, select a category and a payment or receiving account, and check the date.
-3. Click **追加** (Add), then open **仕訳帳** (Journal) to review the entry.
+2. In **Household Book**, choose **Expense** or **Income** under **Quick Entry**. Enter an **Amount** in whole yen, select a **Category** and a **Payment method** or **Receiving account**, and check the **Date**.
+3. Click **Add**, then open **Journal** to review the entry.
 
 ## Connect through mistl
 
