@@ -33,7 +33,7 @@ import { suggestEntry } from "../lib/suggest";
 import type { SuggestAccountOption } from "../lib/suggest";
 import { useLocale } from "../lib/locale";
 import { messages } from "../lib/messages";
-import { parseQuickAmount, quickEntryMessages, type QuickField } from "./quickEntryValidation";
+import { parseQuickAmount, quickAmountError, quickEntryMessages, type QuickField } from "./quickEntryValidation";
 import "../styles/home.css";
 
 /** "YYYY-MM" を delta ヶ月分ずらす */
@@ -122,10 +122,11 @@ export function HomeView(): JSX.Element {
     : (methods.find((m) => m.id === "cash")?.id ?? methods[0]?.id ?? "");
 
   const amountValue = parseQuickAmount(amount);
+  const amountError = quickAmountError(amount);
   const methodMessage = kind === "expense" ? "payment" : "deposit";
   const validationMessages = quickEntryMessages[locale];
   const fieldErrors = {
-    amount: amountValue === null ? validationMessages.amount : "",
+    amount: amountError ? validationMessages[amountError] : "",
     category: effectiveCategoryId ? "" : validationMessages.category,
     method: effectiveMethodId ? "" : validationMessages[methodMessage],
     date: /^\d{4}-\d{2}-\d{2}$/.test(date) ? "" : validationMessages.date,

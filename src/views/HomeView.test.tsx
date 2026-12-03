@@ -47,13 +47,22 @@ function errorText(field: Element) {
   return document.getElementById(field.getAttribute("aria-describedby")!)?.textContent;
 }
 
-it.each(["", "0", "-1200", "12.5", "abc", "12,00", "9007199254740992"])(
+it.each([
+  ["", "金額を入力してください"],
+  ["0", "金額は1円以上の整数"],
+  ["-1200", "金額は1円以上の整数"],
+  ["12.5", "小数点は使えません"],
+  ["１２．５", "小数点は使えません"],
+  ["abc", "金額は1円以上の整数"],
+  ["12,00", "金額は1円以上の整数"],
+  ["9007199254740992", "金額は1円以上の整数"],
+])(
   "shows how to correct the amount %j and focuses the field",
-  (value) => {
+  (value, message) => {
     enterAmount(value);
     addEntry();
 
-    expect(errorText(amount)).toContain("金額は1円以上の整数");
+    expect(errorText(amount)).toContain(message);
     expect(document.activeElement).toBe(amount);
     expect(loadEntries()).toHaveLength(0);
 
@@ -99,15 +108,58 @@ it("updates quick entry labels and a visible error when the language changes", (
     addEntry();
     act(() => setLocale("en"));
     expect(submit.textContent?.trim()).toBe("Add");
-    expect(errorText(amount)).toContain("Enter a whole amount of at least 1 yen");
+    expect(errorText(amount)).toContain("Enter an amount");
 
     act(() => setLocale("zh-CN"));
     expect(submit.textContent?.trim()).toBe("添加");
-    expect(errorText(amount)).toContain("请输入至少 1 日元");
+    expect(errorText(amount)).toContain("请输入金额");
 
     enterAmount("1200");
     addEntry();
     expect(loadEntries()).toHaveLength(1);
+  } finally {
+    document.documentElement.lang = previousLang;
+  }
+});
+
+it.each([
+  {
+    locale: "en",
+    empty: "Enter an amount (for example, 1200).",
+    decimal: "Enter the amount in whole yen, without decimals (for example, 1200).",
+    categoryLabel: "Category",
+    category: "Select a category. If none are available, check the book type.",
+  },
+  {
+    locale: "zh-CN",
+    empty: "请输入金额（例如 1200）。",
+    decimal: "请以整数日元输入金额，不能使用小数（例如 1200）。",
+    categoryLabel: "类别",
+    category: "请选择类别。如果没有可选项，请检查账簿类型。",
+  },
+])("explains quick entry errors in $locale and links them to their fields", ({
+  locale, empty, decimal, categoryLabel, category,
+}) => {
+  const previousLang = document.documentElement.lang;
+  try {
+    act(() => setLocale(locale));
+
+    addEntry();
+    expect(errorText(amount)).toBe(empty);
+    expect(document.activeElement).toBe(amount);
+
+    enterAmount("12.5");
+    addEntry();
+    expect(errorText(amount)).toBe(decimal);
+    expect(loadEntries()).toHaveLength(0);
+
+    vi.mocked(quickExpenseCategories).mockReturnValue([]);
+    enterAmount("1200");
+    addEntry();
+    const categoryField = root.querySelector(`[aria-label="${categoryLabel}"]`)!;
+    expect(errorText(categoryField)).toBe(category);
+    expect(document.activeElement).toBe(categoryField);
+    expect(loadEntries()).toHaveLength(0);
   } finally {
     document.documentElement.lang = previousLang;
   }
