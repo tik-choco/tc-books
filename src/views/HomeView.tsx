@@ -448,7 +448,7 @@ export function HomeView(): JSX.Element {
           <section class="home-card">
             <h2 class="home-card-title">
               <ChartPie size={18} />
-              カテゴリ別内訳
+              {t.categoryBreakdown}
             </h2>
             {summary.byExpenseCategory.length === 0 ? (
               <p class="home-breakdown-empty">今月の支出はまだありません。</p>
@@ -493,7 +493,7 @@ export function HomeView(): JSX.Element {
           <section class="home-card">
             <h2 class="home-card-title">
               <History size={18} />
-              最近の記録
+              {t.recentEntries}
             </h2>
             <ul class="home-recent-list">
               {recentEntries.map((entry) => {

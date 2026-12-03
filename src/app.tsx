@@ -33,13 +33,13 @@ import { vault } from "./lib/vault";
 import { useLocale } from "./lib/locale";
 import { translate } from "./lib/messages";
 
-const TABS: { id: MainTab; label: string; icon: typeof House }[] = [
-  { id: "home", label: "家計簿", icon: House },
-  { id: "journal", label: "仕訳帳", icon: NotebookPen },
-  { id: "ledger", label: "元帳", icon: BookOpenText },
-  { id: "reports", label: "レポート", icon: ChartColumnBig },
-  { id: "receipts", label: "領収書", icon: ReceiptJapaneseYen },
-  { id: "settings", label: "設定", icon: Settings },
+const TABS: { id: MainTab; icon: typeof House }[] = [
+  { id: "home", icon: House },
+  { id: "journal", icon: NotebookPen },
+  { id: "ledger", icon: BookOpenText },
+  { id: "reports", icon: ChartColumnBig },
+  { id: "receipts", icon: ReceiptJapaneseYen },
+  { id: "settings", icon: Settings },
 ];
 
 const TAB_ORDER = TABS.map((t) => t.id);
@@ -99,21 +99,24 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
 
   return (
     <div class="app-shell">
-      <header class="app-header">
+      <header class="app-header" lang={locale}>
         <div class="app-header-brand">
           <NotebookText size={20} />
           TC Books
         </div>
         <BookSwitcher />
         <nav class="app-tabs">
-          {TABS.map(({ id, label, icon: Icon }) => (
+          {TABS.map(({ id, icon: Icon }) => (
             <button
               key={id}
+              id={`app-tab-${id}`}
+              aria-label={translate(locale, id)}
+              aria-current={tab === id ? "page" : undefined}
               class={`app-tab${tab === id ? " app-tab-active" : ""}`}
               onClick={() => selectTab(id)}
             >
               <Icon size={16} />
-              <span>{id === "home" || id === "settings" ? translate(locale, id) : label}</span>
+              <span>{translate(locale, id)}</span>
             </button>
           ))}
         </nav>
@@ -127,7 +130,7 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
           </button>
         </div>
       </header>
-      <main class="app-main" ref={mainRef}>
+      <main class="app-main" ref={mainRef} aria-labelledby={`app-tab-${tab}`}>
         {/* key={tab} remounts the wrapper on every switch, restarting the enter animation */}
         <div key={tab} class={paneEnterClass(dir)} style={{ height: "100%" }}>
           {tab === "home" && <HomeView />}

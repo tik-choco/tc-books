@@ -20,6 +20,8 @@ import { paneEnterClass, useEnterDirection } from "../hooks/useEnterDirection";
 import { CashflowChart } from "../components/charts/CashflowChart";
 import { CategoryBars } from "../components/charts/CategoryBars";
 import { FirstTransactionEmptyState } from "../components/FirstTransactionEmptyState";
+import { useLocale } from "../lib/locale";
+import { messages } from "../lib/messages";
 import "../styles/reports.css";
 
 type ReportTab = "chart" | "trial" | "bs" | "is";
@@ -54,15 +56,16 @@ function sumBy(rows: AccountBalance[], key: "debit" | "credit"): number {
   return rows.reduce((total, row) => total + row[key], 0);
 }
 
-const REPORT_TABS: { id: ReportTab; label: string }[] = [
-  { id: "chart", label: "収支グラフ" },
-  { id: "trial", label: "試算表" },
-  { id: "bs", label: "貸借対照表" },
-  { id: "is", label: "損益計算書" },
-];
+const REPORT_TABS = [
+  { id: "chart", message: "cashflowChart" },
+  { id: "trial", message: "trialBalance" },
+  { id: "bs", message: "balanceSheet" },
+  { id: "is", message: "incomeStatement" },
+] as const;
 const REPORT_TAB_ORDER: readonly ReportTab[] = REPORT_TABS.map((tab) => tab.id);
 
 export function ReportsView(): JSX.Element {
+  const t = messages[useLocale()];
   const [entries, setEntries] = useState<JournalEntry[]>(() => loadEntries());
   useEffect(() => subscribeBooks(() => setEntries(loadEntries())), []);
 
@@ -134,13 +137,13 @@ export function ReportsView(): JSX.Element {
     <div class="rpt-page">
       <div class="rpt-toolbar">
         <div class="rpt-tab-group">
-          {REPORT_TABS.map(({ id, label }) => (
+          {REPORT_TABS.map(({ id, message }) => (
             <button
               key={id}
               class={`rpt-tab-btn${reportTab === id ? " rpt-tab-btn--active" : ""}`}
               onClick={() => setReportTab(id)}
             >
-              {label}
+              {t[message]}
             </button>
           ))}
         </div>
@@ -183,17 +186,17 @@ export function ReportsView(): JSX.Element {
         {hasEntries && reportTab === "chart" && (
           <div class="rpt-stack">
             <div class="rpt-section">
-              <h3 class="rpt-section-title">収支の推移</h3>
+              <h3 class="rpt-section-title">{t.cashflowTrend}</h3>
               {chartNotice && <p class="rpt-asof">{chartNotice}</p>}
               <CashflowChart points={cashflow} />
             </div>
             <div class="rpt-chart-breakdown">
               <div class="rpt-section">
-                <h3 class="rpt-section-title">支出の内訳</h3>
+                <h3 class="rpt-section-title">{t.expenseBreakdown}</h3>
                 <CategoryBars items={expenseBreakdown} variant="expense" />
               </div>
               <div class="rpt-section">
-                <h3 class="rpt-section-title">収入の内訳</h3>
+                <h3 class="rpt-section-title">{t.incomeBreakdown}</h3>
                 <CategoryBars items={incomeBreakdown} variant="income" />
               </div>
             </div>
@@ -202,7 +205,7 @@ export function ReportsView(): JSX.Element {
 
         {hasEntries && reportTab === "trial" && (
           <div class="rpt-section">
-            <h3 class="rpt-section-title">試算表</h3>
+            <h3 class="rpt-section-title">{t.trialBalance}</h3>
             {trial.length === 0 ? (
               <p class="rpt-empty">この期間の仕訳がありません。</p>
             ) : (
@@ -247,7 +250,7 @@ export function ReportsView(): JSX.Element {
             <p class="rpt-asof">期末時点: {asOf}</p>
             <div class="bs-columns">
               <div class="rpt-section">
-                <h3 class="bs-column-title">資産</h3>
+                <h3 class="bs-column-title">{t.assets}</h3>
                 {bs.assets.length === 0 ? (
                   <p class="rpt-empty">残高のある資産科目がありません。</p>
                 ) : (
@@ -272,7 +275,7 @@ export function ReportsView(): JSX.Element {
                 )}
               </div>
               <div class="rpt-section">
-                <h3 class="bs-column-title">負債・純資産</h3>
+                <h3 class="bs-column-title">{t.liabilitiesAndEquity}</h3>
                 <div class="rpt-table-wrap">
                   <table class="rpt-table">
                     <tbody>
@@ -323,7 +326,7 @@ export function ReportsView(): JSX.Element {
         {hasEntries && reportTab === "is" && (
           <div class="rpt-stack">
             <div class="rpt-section">
-              <h3 class="rpt-section-title">収益</h3>
+              <h3 class="rpt-section-title">{t.revenue}</h3>
               {is.revenues.length === 0 ? (
                 <p class="rpt-empty">この期間の収益がありません。</p>
               ) : (
@@ -348,7 +351,7 @@ export function ReportsView(): JSX.Element {
               )}
             </div>
             <div class="rpt-section">
-              <h3 class="rpt-section-title">費用</h3>
+              <h3 class="rpt-section-title">{t.expenses}</h3>
               {is.expenses.length === 0 ? (
                 <p class="rpt-empty">この期間の費用がありません。</p>
               ) : (

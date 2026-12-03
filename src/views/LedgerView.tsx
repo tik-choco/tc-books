@@ -11,6 +11,8 @@ import { accountById, allAccounts } from "../lib/accounts";
 import { todayYmd } from "../lib/journal";
 import { ledgerRows, monthRange } from "../lib/reports";
 import { FirstTransactionEmptyState } from "../components/FirstTransactionEmptyState";
+import { useLocale } from "../lib/locale";
+import { messages } from "../lib/messages";
 import "../styles/reports.css";
 
 type LedgerPeriodKind = "all" | "month";
@@ -57,6 +59,7 @@ function counterpartLabel(entry: JournalEntry, line: JournalLine): string {
 }
 
 export function LedgerView(): JSX.Element {
+  const t = messages[useLocale()];
   const [entries, setEntries] = useState<JournalEntry[]>(() => loadEntries());
   useEffect(() => subscribeBooks(() => setEntries(loadEntries())), []);
 
@@ -174,7 +177,7 @@ export function LedgerView(): JSX.Element {
     <div class="ledger-view">
       <aside class="ledger-sidebar">
         <div class="ledger-sidebar-head">
-          <h2>勘定科目</h2>
+          <h2>{t.accounts}</h2>
           <button class="btn btn-ghost btn-small" onClick={() => (formOpen ? closeForm() : openAddForm())}>
             {formOpen ? <X size={14} /> : <Plus size={14} />}
             {formOpen ? "閉じる" : "科目を追加"}

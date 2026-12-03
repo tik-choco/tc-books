@@ -391,12 +391,28 @@ a:hover {
 }
 
 @media (max-width: 640px) {
-  .app-tab span {
+  .app-header:lang(ja) .app-tab span {
     display: none;
   }
 
   .app-header {
     padding: var(--space-3);
     gap: var(--space-2);
+  }
+
+  .app-header:lang(en),
+  .app-header:lang(zh-CN) {
+    flex-wrap: wrap;
+  }
+
+  .app-header:lang(en) .app-tabs,
+  .app-header:lang(zh-CN) .app-tabs {
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .app-header:lang(en) .app-header-links,
+  .app-header:lang(zh-CN) .app-header-links {
+    margin-left: auto;
   }
 }

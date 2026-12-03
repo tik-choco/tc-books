@@ -29,6 +29,8 @@ import { downloadBlob, receiptPngFileName, receiptSheetToPngBlob } from "../lib/
 import { paymentMethods, quickIncomeCategories } from "../lib/accounts";
 import { todayYmd, validateEntry } from "../lib/journal";
 import { ReceiptPrintable } from "../components/ReceiptPrintable";
+import { useLocale } from "../lib/locale";
+import { messages } from "../lib/messages";
 import "../styles/receipts.css";
 
 type ModalState = { kind: "form" } | { kind: "preview"; receipt: IssuedReceipt } | null;
@@ -47,6 +49,7 @@ function triggerPrint() {
 }
 
 export function ReceiptsView(): JSX.Element {
+  const t = messages[useLocale()];
   const [receipts, setReceipts] = useState<IssuedReceipt[]>(() => loadIssuedReceipts());
   const [modal, setModal] = useState<ModalState>(null);
 
@@ -81,7 +84,7 @@ export function ReceiptsView(): JSX.Element {
       <div class="rv-inner">
         <div class="rv-toolbar">
           <div class="rv-heading">
-            <span class="rv-title">領収書発行</span>
+            <span class="rv-title" role="heading" aria-level={1}>{t.receiptIssuing}</span>
             <span class="rv-subtitle">受け取った金銭に対して、相手に渡す領収書を発行します</span>
           </div>
           <div class="rv-actions">
