@@ -6,6 +6,10 @@ import { BUS_VERSION } from "./lib/sharedBus";
 import { startBooksBackupPublisher } from "./lib/booksBackupPublisher";
 import { consumeDeviceLink } from "./lib/vault/link";
 
+import { getLocale } from "./lib/locale";
+
+document.documentElement.lang = getLocale();
+
 const initialVaultCode = consumeDeviceLink();
 render(<App initialVaultCode={initialVaultCode} />, document.getElementById("app")!);
 

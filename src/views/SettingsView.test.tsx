@@ -39,3 +39,26 @@ it("can cancel a device code without importing it", () => {
   expect(controller.importCode).not.toHaveBeenCalled();
   expect(handled).toHaveBeenCalledOnce();
 });
+
+it("switches the display language immediately and remembers the selection", () => {
+  const settings = <SettingsView vault={controller} pendingVaultCode={null} onVaultLinkHandled={() => {}} />;
+  const previousLang = document.documentElement.lang;
+  try {
+    act(() => render(settings, root));
+    const picker = root.querySelector<HTMLSelectElement>(".settings-inner > label select")!;
+    expect([...picker.options].map((option) => option.textContent)).toEqual(["日本語", "English", "简体中文"]);
+
+    act(() => {
+      picker.value = "zh-CN";
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(root.querySelector("h1")?.textContent).toContain("设置");
+    expect(document.documentElement.lang).toBe("zh-CN");
+
+    act(() => render(null, root));
+    act(() => render(settings, root));
+    expect(root.querySelector<HTMLSelectElement>(".settings-inner > label select")?.value).toBe("zh-CN");
+  } finally {
+    document.documentElement.lang = previousLang;
+  }
+});

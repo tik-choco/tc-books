@@ -30,6 +30,9 @@ import { rooms } from "./lib/network";
 import { consumeDeviceLink } from "./lib/vault/link";
 import { vault } from "./lib/vault";
 
+import { useLocale } from "./lib/locale";
+import { translate } from "./lib/messages";
+
 const TABS: { id: MainTab; label: string; icon: typeof House }[] = [
   { id: "home", label: "家計簿", icon: House },
   { id: "journal", label: "仕訳帳", icon: NotebookPen },
@@ -42,6 +45,7 @@ const TABS: { id: MainTab; label: string; icon: typeof House }[] = [
 const TAB_ORDER = TABS.map((t) => t.id);
 
 export function App({ initialVaultCode = null }: { initialVaultCode?: string | null }) {
+  const locale = useLocale();
   const { theme, toggleTheme } = useTheme();
   const [pendingVaultCode, setPendingVaultCode] = useState(initialVaultCode);
   const [tab, setTab] = useState<MainTab>(() => initialVaultCode ? "settings" : readHash().tab ?? "home");
@@ -109,7 +113,7 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
               onClick={() => selectTab(id)}
             >
               <Icon size={16} />
-              <span>{label}</span>
+              <span>{id === "home" || id === "settings" ? translate(locale, id) : label}</span>
             </button>
           ))}
         </nav>

@@ -4,8 +4,12 @@ import { localSettingsAdapter } from "../lib/llmSettings";
 import { AI_MESSAGES, getAiLocale } from "../lib/llmMessages";
 import "../styles/ai-settings.css";
 
-export function BooksAiSettings({ initialTab = "connection" }: { initialTab?: "connection" | "tasks" | "sharing" }) {
-  const [locale, setLocale] = useState(getAiLocale);
+export function BooksAiSettings({ initialTab = "connection", setupLocale }: {
+  initialTab?: "connection" | "tasks" | "sharing";
+  setupLocale?: LlmSettingsLocale;
+}) {
+  const [aiLocale, setLocale] = useState(getAiLocale);
+  const locale = setupLocale ?? aiLocale;
   const t = AI_MESSAGES[locale];
   return <LlmSettings
     title={t.aiSettings}
@@ -18,7 +22,7 @@ export function BooksAiSettings({ initialTab = "connection" }: { initialTab?: "c
       { id: "vision", label: t.visionTask, tip: t.visionTip, reasoning: true },
       { id: "extract", label: t.extractTask, tip: t.extractTip, reasoning: true },
     ]}
-    headerSection={<label class="books-ai-language">
+    headerSection={setupLocale === undefined && <label class="books-ai-language">
       <span>{t.language}</span>
       <select value={locale} onChange={event => {
         const next = event.currentTarget.value as LlmSettingsLocale;

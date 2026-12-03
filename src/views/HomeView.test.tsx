@@ -2,6 +2,7 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { paymentMethods, quickExpenseCategories } from "../lib/accounts";
+import { setLocale } from "../lib/locale";
 import { loadEntries } from "../lib/store";
 import { HomeView } from "./HomeView";
 
@@ -13,7 +14,7 @@ let submit: HTMLButtonElement;
 
 beforeEach(() => {
   localStorage.clear();
-  localStorage.setItem("tc-books:ai-locale", "ja");
+  localStorage.setItem("tc-books:locale", "ja");
   root = document.createElement("div");
   document.body.append(root);
   act(() => render(<HomeView />, root));
@@ -90,4 +91,24 @@ it.each([
   if (methodMissing) expect(errorText(method)).toContain("支払い方法を選択");
   expect(document.activeElement).toBe(categoryMissing ? category : method);
   expect(loadEntries()).toHaveLength(0);
+});
+
+it("updates quick entry labels and a visible error when the language changes", () => {
+  const previousLang = document.documentElement.lang;
+  try {
+    addEntry();
+    act(() => setLocale("en"));
+    expect(submit.textContent?.trim()).toBe("Add");
+    expect(errorText(amount)).toContain("Enter a whole amount of at least 1 yen");
+
+    act(() => setLocale("zh-CN"));
+    expect(submit.textContent?.trim()).toBe("添加");
+    expect(errorText(amount)).toContain("请输入至少 1 日元");
+
+    enterAmount("1200");
+    addEntry();
+    expect(loadEntries()).toHaveLength(1);
+  } finally {
+    document.documentElement.lang = previousLang;
+  }
 });

@@ -1,4 +1,4 @@
-import type { getAiLocale } from "../lib/llmMessages";
+import type { Locale } from "../lib/locale";
 
 export type QuickField = "amount" | "category" | "method" | "date";
 
@@ -14,7 +14,7 @@ export function parseQuickAmount(input: string): number | null {
 
 type MessageKey = Exclude<QuickField, "method"> | "payment" | "deposit";
 
-export const quickEntryMessages: Record<ReturnType<typeof getAiLocale>, Record<MessageKey, string>> = {
+export const quickEntryMessages: Record<Locale, Record<MessageKey, string>> = {
   ja: {
     amount: "金額は1円以上の整数で入力してください（例：1200、1,200）。",
     category: "カテゴリを選択してください。候補がない場合は、帳簿の種類を確認してください。",
@@ -35,12 +35,5 @@ export const quickEntryMessages: Record<ReturnType<typeof getAiLocale>, Record<M
     payment: "请选择付款方式。如果没有可选项，请检查账簿类型。",
     deposit: "请选择收款账户。如果没有可选项，请检查账簿类型。",
     date: "请输入这笔记录的日期。",
-  },
-  "zh-TW": {
-    amount: "請輸入至少 1 日圓的整數金額（例如 1200 或 1,200）。",
-    category: "請選擇類別。如果沒有可選項目，請檢查帳簿類型。",
-    payment: "請選擇付款方式。如果沒有可選項目，請檢查帳簿類型。",
-    deposit: "請選擇收款帳戶。如果沒有可選項目，請檢查帳簿類型。",
-    date: "請輸入這筆記錄的日期。",
   },
 };

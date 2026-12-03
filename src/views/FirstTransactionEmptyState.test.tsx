@@ -10,6 +10,7 @@ let root: HTMLDivElement;
 
 beforeEach(() => {
   localStorage.clear();
+  localStorage.setItem("tc-books:locale", "ja");
   root = document.createElement("div");
   document.body.append(root);
 });

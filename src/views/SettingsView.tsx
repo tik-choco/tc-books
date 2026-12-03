@@ -12,10 +12,12 @@ import {
   Trash2,
   X,
 } from "lucide-preact";
+import { LOCALE_OPTIONS, setLocale, useLocale } from "../lib/locale";
+import { messages } from "../lib/messages";
 import { requestOnboarding } from "../lib/onboarding";
 import { paneEnterClass, useEnterDirection } from "../hooks/useEnterDirection";
 import { BooksAiSettings } from "../components/BooksAiSettings";
-import { aiMessages, getAiLocale } from "../lib/llmMessages";
+import { AI_MESSAGES, getAiLocale } from "../lib/llmMessages";
 import { createBook, deleteBook, getActiveBookId, loadBooks, renameBook, setActiveBook, subscribeBooks, updateBookKind } from "../lib/store";
 import type { Book, BookKind } from "../types";
 import { BOOK_KIND_LABEL, BOOK_KIND_ORDER } from "../components/BookSwitcher";
@@ -57,7 +59,7 @@ type SettingsTabId = "books" | "ai" | "backup" | "onboarding";
 
 const SETTINGS_TABS: Array<{ id: SettingsTabId; label: string; icon: typeof Plug }> = [
   { id: "books", label: "帳簿", icon: BookOpenText },
-  { id: "ai", label: aiMessages().aiSettings, icon: Plug },
+  { id: "ai", label: AI_MESSAGES.ja.aiSettings, icon: Plug },
   { id: "backup", label: "バックアップ", icon: Cloud },
   { id: "onboarding", label: "はじめに", icon: Sparkles },
 ];
@@ -90,13 +92,15 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
   pendingVaultCode: string | null;
   onVaultLinkHandled: () => void;
 }): JSX.Element {
-  const [aiLabel, setAiLabel] = useState(() => aiMessages().aiSettings);
-  const [locale, setLocale] = useState(getAiLocale);
+  const appLocale = useLocale();
+  const t = messages[appLocale];
+  const [locale, setAiLocale] = useState(getAiLocale);
   useEffect(() => {
-    const update = () => { setAiLabel(aiMessages().aiSettings); setLocale(getAiLocale()); };
+    const update = () => setAiLocale(getAiLocale());
+    update();
     window.addEventListener("tc-books:ai-locale-change", update);
     return () => window.removeEventListener("tc-books:ai-locale-change", update);
-  }, []);
+  }, [appLocale]);
   const [activeTab, setActiveTabState] = useState<SettingsTabId>(() => pendingVaultCode ? "backup" : loadSettingsTab());
   useEffect(() => { if (pendingVaultCode) setActiveTabState("backup"); }, [pendingVaultCode]);
   function setActiveTab(tab: SettingsTabId): void {
@@ -196,8 +200,17 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
     <div class="settings-view">
       <div class="settings-inner">
         <h1 class="settings-title">
-          <SettingsIcon size={20} /> 設定
+          <SettingsIcon size={20} /> {t.settings}
         </h1>
+
+        <label class="settings-field">
+          <span>{t.language}</span>
+          <select value={appLocale} onChange={(event) => setLocale(event.currentTarget.value)}>
+            {Object.entries(LOCALE_OPTIONS).map(([value, label]) => (
+              <option key={value} value={value} lang={value}>{label}</option>
+            ))}
+          </select>
+        </label>
 
         <div class="settings-tabs" role="tablist" aria-label="設定タブ">
           {SETTINGS_TABS.map((tab) => {
@@ -214,7 +227,7 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                 class={`settings-tab${selected ? " settings-tab--active" : ""}`}
                 onClick={() => setActiveTab(tab.id)}
               >
-                <Icon size={15} /> {tab.id === "ai" ? aiLabel : tab.label}
+                <Icon size={15} /> {tab.id === "ai" ? AI_MESSAGES[locale].aiSettings : tab.label}
               </button>
             );
           })}

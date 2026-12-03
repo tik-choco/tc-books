@@ -30,7 +30,8 @@ import { monthlySummary } from "../lib/reports";
 import { ReceiptImportButton } from "../components/ReceiptImport";
 import { suggestEntry } from "../lib/suggest";
 import type { SuggestAccountOption } from "../lib/suggest";
-import { getAiLocale } from "../lib/llmMessages";
+import { useLocale } from "../lib/locale";
+import { messages } from "../lib/messages";
 import { parseQuickAmount, quickEntryMessages, type QuickField } from "./quickEntryValidation";
 import "../styles/home.css";
 
@@ -75,6 +76,8 @@ function describeEntry(entry: JournalEntry): EntryGist {
 }
 
 export function HomeView(): JSX.Element {
+  const locale = useLocale();
+  const t = messages[locale];
   const [month, setMonth] = useState<string>(() => todayYmd().slice(0, 7));
   const [entries, setEntries] = useState<JournalEntry[]>(() => loadEntries());
 
@@ -112,12 +115,12 @@ export function HomeView(): JSX.Element {
 
   const amountValue = parseQuickAmount(amount);
   const methodMessage = kind === "expense" ? "payment" : "deposit";
-  const messages = quickEntryMessages[getAiLocale()];
+  const validationMessages = quickEntryMessages[locale];
   const fieldErrors = {
-    amount: amountValue === null ? messages.amount : "",
-    category: effectiveCategoryId ? "" : messages.category,
-    method: effectiveMethodId ? "" : messages[methodMessage],
-    date: /^\d{4}-\d{2}-\d{2}$/.test(date) ? "" : messages.date,
+    amount: amountValue === null ? validationMessages.amount : "",
+    category: effectiveCategoryId ? "" : validationMessages.category,
+    method: effectiveMethodId ? "" : validationMessages[methodMessage],
+    date: /^\d{4}-\d{2}-\d{2}$/.test(date) ? "" : validationMessages.date,
   };
   const visibleErrors = invalidFields.filter((field) => fieldErrors[field]);
 
@@ -296,7 +299,7 @@ export function HomeView(): JSX.Element {
         <div class="home-quick-header">
           <h2 class="home-card-title">
             <CirclePlus size={18} />
-            クイック入力
+            {t.quickEntry}
           </h2>
           <ReceiptImportButton
             label="レシートを撮って読み取る"
@@ -304,14 +307,14 @@ export function HomeView(): JSX.Element {
           />
         </div>
         <form class="home-quick-form" onSubmit={handleSubmit}>
-          <div class="home-kind-toggle" role="group" aria-label="支出または収入">
+          <div class="home-kind-toggle" role="group" aria-label={t.entryType}>
             <button
               type="button"
               class={`home-kind-btn${kind === "expense" ? " home-kind-btn-active-expense" : ""}`}
               onClick={() => selectKind("expense")}
             >
               <TrendingDown size={16} />
-              支出
+              {t.expense}
             </button>
             <button
               type="button"
@@ -319,12 +322,12 @@ export function HomeView(): JSX.Element {
               onClick={() => selectKind("income")}
             >
               <TrendingUp size={16} />
-              収入
+              {t.income}
             </button>
           </div>
 
           <div class="home-field">
-            <label class="home-field-label" for={fieldAttributes("amount").id}>金額</label>
+            <label class="home-field-label" for={fieldAttributes("amount").id}>{t.amount}</label>
             <div class="home-amount-wrap">
               <span class="home-amount-yen">¥</span>
               <input
@@ -346,11 +349,11 @@ export function HomeView(): JSX.Element {
           <div
             class="home-field"
             role="group"
-            aria-label="カテゴリ"
+            aria-label={t.category}
             tabIndex={visibleErrors.includes("category") ? -1 : undefined}
             {...fieldAttributes("category")}
           >
-            <span class="home-field-label">カテゴリ</span>
+            <span class="home-field-label">{t.category}</span>
             <div class="home-chip-row">
               {categories.map((c) => (
                 <button
@@ -369,7 +372,7 @@ export function HomeView(): JSX.Element {
           <div class="home-field-row">
             <div class="home-field">
               <label class="home-field-label" for={fieldAttributes("method").id}>
-                {kind === "expense" ? "支払い方法" : "受取先"}
+                {t[methodMessage]}
               </label>
               <select
                 {...fieldAttributes("method")}
@@ -385,7 +388,7 @@ export function HomeView(): JSX.Element {
               {fieldError("method")}
             </div>
             <div class="home-field">
-              <label class="home-field-label" for={fieldAttributes("date").id}>日付</label>
+              <label class="home-field-label" for={fieldAttributes("date").id}>{t.date}</label>
               <input type="date" {...fieldAttributes("date")} value={date} onInput={(e) => setDate(e.currentTarget.value)} />
               {fieldError("date")}
             </div>
@@ -420,7 +423,7 @@ export function HomeView(): JSX.Element {
           {formError && <p class="home-form-error">{formError}</p>}
 
           <button type="submit" class="home-submit-btn">
-            追加
+            {t.add}
           </button>
         </form>
       </section>
@@ -431,9 +434,12 @@ export function HomeView(): JSX.Element {
             <div class="home-empty-icon">
               <PackageOpen size={28} />
             </div>
-            <p class="home-empty-title">{formatMonthLabel(month)}の記録はまだありません</p>
+            <p class="home-empty-title">{t.emptyMonth.replace("{month}", locale === "ja"
+                ? formatMonthLabel(month)
+                : new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", timeZone: "UTC" })
+                    .format(new Date(`${month}-01T00:00:00Z`)))}</p>
             <p class="home-empty-desc">
-              上のクイック入力フォームか、レシート読み取りから最初の記録を追加してみましょう。
+              {t.emptyMonthHint}
             </p>
           </div>
         </section>
