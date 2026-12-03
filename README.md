@@ -1,0 +1,47 @@
+[English](README.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
+
+# tc-books
+
+tc-books is a browser-based household bookkeeping app built around double-entry accounting. It saves your books in your browser so you can record and review everyday income and expenses.
+
+## Features
+
+- Record income and expenses with quick entry, edit transactions in the journal, and review account balances in the ledger.
+- Review monthly cash flow and category breakdowns, and view accounting reports such as the trial balance.
+- Import receipt images with optional text recognition, or issue printable receipts.
+- Back up and restore your books through the encrypted vault in Settings.
+
+## Requirements
+
+- Node.js 22.12 or later in the 22.x series, npm, and a web browser.
+- Access to the npm registry and GitHub to fetch dependencies on a fresh machine.
+- A local static web server to serve the production build. Manual entry needs no environment variables or receipt recognition setup.
+
+## Install and run
+
+From the repository directory, install dependencies and build the app.
+
+```sh
+npm ci
+npm run build --if-present
+```
+
+Serve the generated `dist` directory with a local static web server and open the address shown by that server in your browser.
+
+## First steps
+
+1. Close the welcome dialog or follow the setup tour. Receipt recognition can be configured later in Settings.
+2. On **家計簿** (Household Book), choose **支出** (Expense) or **収入** (Income). Enter an amount in whole yen, select a category and a payment or receiving account, and check the date.
+3. Click **追加** (Add), then open **仕訳帳** (Journal) to review the entry.
+
+## Troubleshooting
+
+- **Installation fails while fetching a dependency** — Check that npm can reach the registry and that Git can fetch the GitHub dependency.
+- **The page is blank when opened from disk** — Open the local server address in your browser. The build expects to be served over HTTP.
+- **「金額を入力してください」 (Enter an amount)** — Enter a positive whole-yen amount in the quick-entry form.
+- **Receipt recognition is unavailable** — Check the connection settings for receipt recognition or enter the receipt details manually.
+- **Your books appear empty** — Reopen the same browser profile and address, including the original port. Each origin has its own browser storage.
+
+## License and links
+
+This repository has no license file. See the [tc-books source repository](https://github.com/tik-choco/tc-books).
