@@ -36,6 +36,21 @@ npm run build --if-present
 2. 在 **家計簿**（家庭账簿）中选择 **支出** 或 **収入**（收入）。输入以日元为单位的整数金额，选择分类以及付款或收款账户，然后核对日期。
 3. 点击 **追加**（添加），再打开 **仕訳帳**（日记账）查看记录。
 
+## 连接 MCP 客户端
+
+1. 运行 `mistl daemon start` 启动本地网关。如果网络已关闭，运行 `mistl network on`。
+2. 在 tc-books 中打开 **设置 → AI 设置 → MCP**，点击 **启用 MCP**。运行 `mistl mcp pair`，并在 tc-books 中输入显示的一次性配对码。如需允许添加分录，请使用 `mistl mcp pair --write`。在终端中检查并批准网站来源和 `tc-books` 工具列表。
+3. 在 MCP 客户端中注册本地 stdio 服务器，命令为 `mistl`，参数为 `mcp`。使用工具时请保持 tc-books 页面打开。运行 `mistl mcp status` 查看连接和已批准的工具。
+
+每次加载页面时，MCP 默认停用。**停用 MCP** 会停止发布工具并保留配对，供下次启用时使用。**解除配对** 会删除已保存的配对。即使网关授予了写入权限，每次添加分录仍需在浏览器中确认。
+
+| 工具 | 输入与结果 |
+| --- | --- |
+| `tc-books__list_books` | 无参数。返回账簿 ID、名称、类型和当前选中的账簿 ID。 |
+| `tc-books__list_accounts` | 输入 `bookId`。返回科目 ID 和详细信息，包括已归档的科目。 |
+| `tc-books__add_journal_entry` | 输入 `bookId`、`date`（YYYY-MM-DD）、`description` 和 `lines`。每行须提供有效的 `accountId` 以及以整数日元计的 `debit` 和 `credit`，其中一方为 0。借贷合计必须相等。返回已保存的分录。 |
+| `tc-books__get_report` | 输入 `bookId`、`report`（含科目余额的 `trial_balance` 或 `income_statement`），以及可选的 `from` 和 `to`（YYYY-MM-DD，包含首尾两天）。返回以日元计的报表。 |
+
 ## 常见问题
 
 - **安装时无法获取依赖** — 确认 npm 能访问软件包仓库，并且 Git 能从 GitHub 获取所需的依赖。

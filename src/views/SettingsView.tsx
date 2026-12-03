@@ -17,6 +17,7 @@ import { messages } from "../lib/messages";
 import { requestOnboarding } from "../lib/onboarding";
 import { paneEnterClass, useEnterDirection } from "../hooks/useEnterDirection";
 import { BooksAiSettings } from "../components/BooksAiSettings";
+import { BooksMcpSettings } from "../components/BooksMcpSettings";
 import { AI_MESSAGES, getAiLocale } from "../lib/llmMessages";
 import { createBook, deleteBook, getActiveBookId, loadBooks, renameBook, setActiveBook, subscribeBooks, updateBookKind } from "../lib/store";
 import type { Book, BookKind } from "../types";
@@ -372,6 +373,7 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
           {activeTab === "ai" ? (
             <div role="tabpanel" id="settings-panel-ai" aria-labelledby="settings-tab-ai">
               <BooksAiSettings />
+              <BooksMcpSettings />
             </div>
           ) : null}
 

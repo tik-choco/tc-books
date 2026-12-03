@@ -18,7 +18,7 @@ function balanceFor(account: Account, debit: number, credit: number): number {
 }
 
 /** 動きのあった科目のみ、code昇順 */
-export function trialBalance(entries: JournalEntry[], range?: DateRange): AccountBalance[] {
+export function trialBalance(entries: JournalEntry[], range?: DateRange, resolveAccount = accountById): AccountBalance[] {
   const totals = new Map<string, { debit: number; credit: number }>();
 
   for (const entry of entries) {
@@ -34,7 +34,7 @@ export function trialBalance(entries: JournalEntry[], range?: DateRange): Accoun
   const rows: AccountBalance[] = [];
   for (const [accountId, agg] of totals) {
     if (agg.debit === 0 && agg.credit === 0) continue;
-    const account = accountById(accountId);
+    const account = resolveAccount(accountId);
     if (!account) continue;
     rows.push({ account, debit: agg.debit, credit: agg.credit, balance: balanceFor(account, agg.debit, agg.credit) });
   }
@@ -79,8 +79,8 @@ export interface IncomeStatementReport {
   netIncome: number;
 }
 
-export function incomeStatement(entries: JournalEntry[], range: DateRange): IncomeStatementReport {
-  const balances = trialBalance(entries, range);
+export function incomeStatement(entries: JournalEntry[], range: DateRange, resolveAccount = accountById): IncomeStatementReport {
+  const balances = trialBalance(entries, range, resolveAccount);
   const revenues = balances.filter((b) => b.account.type === "revenue");
   const expenses = balances.filter((b) => b.account.type === "expense");
   const totalRevenue = revenues.reduce((sum, b) => sum + b.balance, 0);

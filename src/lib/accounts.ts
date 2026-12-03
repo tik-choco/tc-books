@@ -141,8 +141,8 @@ export function standardAccountsFor(kind: BookKind): Account[] {
 const ALL_STANDARD_CHARTS: Account[][] = [HOUSEHOLD_ACCOUNTS, CIRCLE_ACCOUNTS, BUSINESS_ACCOUNTS];
 
 /** アクティブ帳簿の standardAccountsFor() + loadCustomAccounts()、code昇順 */
-export function allAccounts(): Account[] {
-  return [...standardAccountsFor(getActiveBook().kind), ...loadCustomAccounts()].sort((a, b) => a.code.localeCompare(b.code));
+export function allAccounts(book = getActiveBook()): Account[] {
+  return [...standardAccountsFor(book.kind), ...loadCustomAccounts(book.id)].sort((a, b) => a.code.localeCompare(b.code));
 }
 
 /** archived除外 */
@@ -154,8 +154,8 @@ export function activeAccounts(): Account[] {
  * アクティブ帳簿のチャート+カスタム科目からidで検索。見つからない場合は
  * 全kindの標準チャートを横断検索する (過去データ/帳簿間の表示崩れ防止)。
  */
-export function accountById(id: string): Account | undefined {
-  const found = allAccounts().find((a) => a.id === id);
+export function accountById(id: string, book = getActiveBook()): Account | undefined {
+  const found = allAccounts(book).find((a) => a.id === id);
   if (found) return found;
   for (const chart of ALL_STANDARD_CHARTS) {
     const fallback = chart.find((a) => a.id === id);

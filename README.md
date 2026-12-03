@@ -36,6 +36,21 @@ You can change the display language in **Settings**.
 2. On **家計簿** (Household Book), choose **支出** (Expense) or **収入** (Income). Enter an amount in whole yen, select a category and a payment or receiving account, and check the date.
 3. Click **追加** (Add), then open **仕訳帳** (Journal) to review the entry.
 
+## Connect an MCP client
+
+1. Start the local gateway with `mistl daemon start`. If its network is off, run `mistl network on`.
+2. In tc-books, open **Settings → AI Settings → MCP** and click **Enable MCP**. Run `mistl mcp pair` and enter the one-time code in tc-books. To allow journal additions, use `mistl mcp pair --write` instead. Review and approve the site origin and the `tc-books` tool list in the terminal.
+3. Register `mistl` as a local stdio MCP server in your client, with `mcp` as its argument. Keep the tc-books page open while calling its tools. Run `mistl mcp status` to check the connection and approved tools.
+
+MCP starts disabled on each page load. **Disable MCP** stops publication and keeps the pairing for the next time you enable it. **Forget pairing** removes the saved pairing. Journal additions require confirmation in the browser even when the gateway grants write access.
+
+| Tool | Inputs and result |
+| --- | --- |
+| `tc-books__list_books` | Takes no arguments. Returns book IDs, names, kinds and the selected book ID. |
+| `tc-books__list_accounts` | Takes `bookId`. Returns account IDs and details, including archived accounts. |
+| `tc-books__add_journal_entry` | Takes `bookId`, `date` (YYYY-MM-DD), `description` and `lines`. Each line has an active `accountId` and whole-yen `debit` and `credit` amounts, with one side zero. The totals must match. Returns the saved entry. |
+| `tc-books__get_report` | Takes `bookId`, `report` (`trial_balance` for account balances or `income_statement`), and optional inclusive `from` and `to` dates (YYYY-MM-DD). Returns the report in yen. |
+
 ## Troubleshooting
 
 - **Installation fails while fetching a dependency** — Check that npm can reach the registry and that Git can fetch the GitHub dependency.

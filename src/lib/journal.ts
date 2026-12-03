@@ -32,7 +32,7 @@ export function entryCreditTotal(entry: JournalEntry): number {
  * 検証: 行が1つ以上 / 各行はdebit・creditの一方のみ正の整数 / 借方合計===貸方合計 /
  * accountIdが存在 / dateがYYYY-MM-DD。エラーメッセージ(日本語)の配列、空配列=OK
  */
-export function validateEntry(entry: JournalEntry): string[] {
+export function validateEntry(entry: JournalEntry, resolveAccount = accountById): string[] {
   const errors: string[] = [];
 
   if (entry.lines.length === 0) {
@@ -41,7 +41,7 @@ export function validateEntry(entry: JournalEntry): string[] {
 
   entry.lines.forEach((line, i) => {
     const n = i + 1;
-    if (!accountById(line.accountId)) {
+    if (!resolveAccount(line.accountId)) {
       errors.push(`${n}行目: 存在しない科目が指定されています`);
     }
     const debitIsInt = Number.isInteger(line.debit) && line.debit >= 0;

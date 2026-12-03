@@ -17,6 +17,8 @@ class BooksMistNode implements MistNodeLike {
     this.node?.sendMessage(to, payload, delivery, room);
   }
 }
-export const rooms = createRoomConsumers(createSharedNodeScope(() => new BooksMistNode()), {
+export const createBooksSharedNode = createSharedNodeScope(() => new BooksMistNode());
+
+export const rooms = createRoomConsumers(createBooksSharedNode, {
   nodeIdStorageKey: NODE_ID_STORAGE_KEY,
 });

@@ -401,7 +401,7 @@ function withStorageRollback(keys: string[], update: () => void): void {
   }
 }
 
-function persistEntries(bookId: string, entries: JournalEntry[]): void {
+function persistEntries(bookId: string, entries: JournalEntry[]): boolean {
   try {
     const before = readEntriesRaw(bookId);
     withStorageRollback([entriesKey(bookId)], () => {
@@ -411,7 +411,9 @@ function persistEntries(bookId: string, entries: JournalEntry[]): void {
     notifyChanged();
   } catch (error) {
     console.warn("tc-books: failed to persist journal entries", error);
+    return false;
   }
+  return true;
 }
 
 function persistAccounts(bookId: string, accounts: Account[]): void {
@@ -590,8 +592,8 @@ function sortEntries(entries: JournalEntry[]): JournalEntry[] {
 }
 
 /** 日付降順・同日はcreatedAt降順 */
-export function loadEntries(): JournalEntry[] {
-  return sortEntries(readEntriesRaw(getActiveBookId()));
+export function loadEntries(bookId = getActiveBookId()): JournalEntry[] {
+  return sortEntries(readEntriesRaw(bookId));
 }
 
 export function upsertEntry(entry: JournalEntry): void {
@@ -606,14 +608,20 @@ export function upsertEntry(entry: JournalEntry): void {
   persistEntries(bookId, existing);
 }
 
+export function appendEntry(bookId: string, entry: JournalEntry): boolean {
+  const existing = readEntriesRaw(bookId);
+  if (existing.some(item => item.id === entry.id)) return false;
+  return persistEntries(bookId, [...existing, entry]);
+}
+
 export function deleteEntry(id: string): void {
   const bookId = getActiveBookId();
   const existing = readEntriesRaw(bookId);
   persistEntries(bookId, existing.filter((e) => e.id !== id));
 }
 
-export function loadCustomAccounts(): Account[] {
-  return readAccountsRaw(getActiveBookId());
+export function loadCustomAccounts(bookId = getActiveBookId()): Account[] {
+  return readAccountsRaw(bookId);
 }
 
 export function upsertCustomAccount(account: Account): void {
