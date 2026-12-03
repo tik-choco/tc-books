@@ -2,7 +2,7 @@
 // クイック入力フォームを中心に、月次サマリ・カテゴリ内訳・最近の記録を並べる。
 // domain (store/accounts/journal/reports) と ocr (ReceiptImportButton) は
 // 別workerが並行実装中のため、docs/CONTRACTS.md のシグネチャのみを頼りに実装している。
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import {
   ChartPie,
@@ -30,6 +30,8 @@ import { monthlySummary } from "../lib/reports";
 import { ReceiptImportButton } from "../components/ReceiptImport";
 import { suggestEntry } from "../lib/suggest";
 import type { SuggestAccountOption } from "../lib/suggest";
+import { getAiLocale } from "../lib/llmMessages";
+import { parseQuickAmount, quickEntryMessages, type QuickField } from "./quickEntryValidation";
 import "../styles/home.css";
 
 /** "YYYY-MM" を delta ヶ月分ずらす */
@@ -92,6 +94,9 @@ export function HomeView(): JSX.Element {
   const [amount, setAmount] = useState<string>("");
   const [date, setDate] = useState<string>(() => todayYmd());
   const [memo, setMemo] = useState<string>("");
+  const [invalidFields, setInvalidFields] = useState<QuickField[]>([]);
+  const focusTarget = useRef<HTMLElement | null>(null);
+  const formId = useId();
   const [formError, setFormError] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState<boolean>(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -104,6 +109,40 @@ export function HomeView(): JSX.Element {
   const effectiveMethodId = methods.some((m) => m.id === methodId)
     ? methodId
     : (methods.find((m) => m.id === "cash")?.id ?? methods[0]?.id ?? "");
+
+  const amountValue = parseQuickAmount(amount);
+  const methodMessage = kind === "expense" ? "payment" : "deposit";
+  const messages = quickEntryMessages[getAiLocale()];
+  const fieldErrors = {
+    amount: amountValue === null ? messages.amount : "",
+    category: effectiveCategoryId ? "" : messages.category,
+    method: effectiveMethodId ? "" : messages[methodMessage],
+    date: /^\d{4}-\d{2}-\d{2}$/.test(date) ? "" : messages.date,
+  };
+  const visibleErrors = invalidFields.filter((field) => fieldErrors[field]);
+
+  useLayoutEffect(() => {
+    focusTarget.current?.focus();
+    focusTarget.current = null;
+    if (visibleErrors.length !== invalidFields.length) setInvalidFields(visibleErrors);
+  });
+
+  function fieldAttributes(field: QuickField) {
+    const invalid = visibleErrors.includes(field);
+    return {
+      id: `${formId}-${field}`,
+      "aria-invalid": invalid || undefined,
+      "aria-describedby": invalid ? `${formId}-${field}-error` : undefined,
+    };
+  }
+
+  function fieldError(field: QuickField) {
+    return visibleErrors.includes(field) && (
+      <p id={`${formId}-${field}-error`} class="home-form-error" role="alert">
+        {fieldErrors[field]}
+      </p>
+    );
+  }
 
   function selectKind(next: "expense" | "income") {
     setKind(next);
@@ -156,15 +195,15 @@ export function HomeView(): JSX.Element {
 
   function handleSubmit(e: JSX.TargetedEvent<HTMLFormElement>) {
     e.preventDefault();
-    const amountValue = Math.round(Number(amount));
-    if (!amount || !Number.isFinite(amountValue) || amountValue <= 0) {
-      setFormError("金額を入力してください");
-      return;
+    setFormError(null);
+    const fields: QuickField[] = ["amount", "category", "method", "date"];
+    const errorsByField = fields.filter((field) => fieldErrors[field]);
+    setInvalidFields(errorsByField);
+    const firstError = errorsByField[0];
+    if (firstError) {
+      focusTarget.current = document.getElementById(fieldAttributes(firstError).id);
     }
-    if (!effectiveCategoryId || !effectiveMethodId) {
-      setFormError("カテゴリと支払い方法を選択してください");
-      return;
-    }
+    if (firstError || amountValue === null) return;
     const categoryAccount = accountById(effectiveCategoryId);
     const input: QuickEntryInput = {
       kind,
@@ -284,26 +323,33 @@ export function HomeView(): JSX.Element {
             </button>
           </div>
 
-          <label class="home-field">
-            <span class="home-field-label">金額</span>
+          <div class="home-field">
+            <label class="home-field-label" for={fieldAttributes("amount").id}>金額</label>
             <div class="home-amount-wrap">
               <span class="home-amount-yen">¥</span>
               <input
                 class="home-amount-input"
                 type="text"
                 inputMode="numeric"
-                pattern="[0-9]*"
+                {...fieldAttributes("amount")}
                 placeholder="0"
                 value={amount}
                 onInput={(e) => {
                   setFormError(null);
-                  setAmount(e.currentTarget.value.replace(/[^0-9]/g, ""));
+                  setAmount(e.currentTarget.value);
                 }}
               />
             </div>
-          </label>
+            {fieldError("amount")}
+          </div>
 
-          <div class="home-field">
+          <div
+            class="home-field"
+            role="group"
+            aria-label="カテゴリ"
+            tabIndex={visibleErrors.includes("category") ? -1 : undefined}
+            {...fieldAttributes("category")}
+          >
             <span class="home-field-label">カテゴリ</span>
             <div class="home-chip-row">
               {categories.map((c) => (
@@ -317,12 +363,16 @@ export function HomeView(): JSX.Element {
                 </button>
               ))}
             </div>
+            {fieldError("category")}
           </div>
 
           <div class="home-field-row">
-            <label class="home-field">
-              <span class="home-field-label">{kind === "expense" ? "支払い方法" : "受取先"}</span>
+            <div class="home-field">
+              <label class="home-field-label" for={fieldAttributes("method").id}>
+                {kind === "expense" ? "支払い方法" : "受取先"}
+              </label>
               <select
+                {...fieldAttributes("method")}
                 value={effectiveMethodId}
                 onChange={(e) => setMethodId(e.currentTarget.value)}
               >
@@ -332,11 +382,13 @@ export function HomeView(): JSX.Element {
                   </option>
                 ))}
               </select>
-            </label>
-            <label class="home-field">
-              <span class="home-field-label">日付</span>
-              <input type="date" value={date} onInput={(e) => setDate(e.currentTarget.value)} />
-            </label>
+              {fieldError("method")}
+            </div>
+            <div class="home-field">
+              <label class="home-field-label" for={fieldAttributes("date").id}>日付</label>
+              <input type="date" {...fieldAttributes("date")} value={date} onInput={(e) => setDate(e.currentTarget.value)} />
+              {fieldError("date")}
+            </div>
           </div>
 
           <label class="home-field">
