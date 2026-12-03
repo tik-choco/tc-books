@@ -275,7 +275,9 @@ export function LedgerView(): JSX.Element {
       </aside>
 
       <section class="ledger-main">
-        {!selectedAccount ? (
+        {entries.length === 0 ? (
+          <FirstTransactionEmptyState />
+        ) : !selectedAccount ? (
           <div class="empty-state">
             <BookOpenText size={40} />
             <p class="empty-state-title">科目がありません</p>
@@ -283,8 +285,6 @@ export function LedgerView(): JSX.Element {
               「科目を追加」から勘定科目を作成すると、ここに総勘定元帳が表示されます。
             </p>
           </div>
-        ) : entries.length === 0 ? (
-          <FirstTransactionEmptyState />
         ) : (
           <>
             <div class="ledger-main-head">
