@@ -76,7 +76,10 @@ function describeEntry(entry: JournalEntry): EntryGist {
   return { label: "仕訳", amount: entryDebitTotal(entry), tone: "neutral" };
 }
 
-export function HomeView(): JSX.Element {
+export function HomeView({ focusExpense, onExpenseFocused }: {
+  focusExpense?: boolean;
+  onExpenseFocused?: () => void;
+}): JSX.Element {
   const locale = useLocale();
   const t = messages[locale];
   const [month, setMonth] = useState<string>(() => todayYmd().slice(0, 7));
@@ -166,6 +169,16 @@ export function HomeView(): JSX.Element {
     setKind(next);
     setCategoryId("");
   }
+
+  useEffect(() => {
+    if (!focusExpense) return;
+    if (kind !== "expense") {
+      selectKind("expense");
+      return;
+    }
+    focusQuickEntry();
+    onExpenseFocused?.();
+  }, [focusExpense, kind, onExpenseFocused]);
 
   async function handleAiAssist() {
     const text = memo.trim();

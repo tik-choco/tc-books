@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import "@tik-choco/mistai/ui.css";
 import {
   BookOpenText,
@@ -58,7 +58,7 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
   const [inviteError, setInviteError] = useState(false);
 
   // Switching tabs should not carry over the previous tab's scroll offset.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = 0;
   }, [tab]);
 
@@ -98,6 +98,8 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
   // settings screen. Closing it (any path) marks onboarding done.
   const [showOnboarding, setShowOnboarding] = useState(() => shouldShowOnboarding());
   useEffect(() => subscribeOnboardingRequests(() => setShowOnboarding(true)), []);
+  const [focusExpense, setFocusExpense] = useState(false);
+  const clearExpenseFocus = useCallback(() => setFocusExpense(false), []);
   const { config } = useLlmConfig();
   const [llmLocal, setLlmLocal] = useState(loadLocalSettings);
   useEffect(() => subscribeLocalSettings(() => setLlmLocal(loadLocalSettings())), []);
@@ -112,6 +114,12 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
   function closeOnboarding() {
     markOnboardingDone();
     setShowOnboarding(false);
+  }
+
+  function recordFirstExpense() {
+    closeOnboarding();
+    selectTab("home");
+    setFocusExpense(true);
   }
 
   return (
@@ -151,7 +159,7 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
         {inviteError && <p role="alert">{LEDGER_MESSAGES[locale].revoked}</p>}
         {/* key={tab} remounts the wrapper on every switch, restarting the enter animation */}
         <div key={tab} class={paneEnterClass(dir)} style={{ height: "100%" }}>
-          {tab === "home" && <HomeView />}
+          {tab === "home" && <HomeView focusExpense={focusExpense} onExpenseFocused={clearExpenseFocus} />}
           {tab === "journal" && <JournalView />}
           {tab === "ledger" && <LedgerView />}
           {tab === "reports" && <ReportsView />}
@@ -159,7 +167,7 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
           {tab === "settings" && <SettingsView pendingVaultCode={pendingVaultCode} onVaultLinkHandled={() => setPendingVaultCode(null)} vault={vault} />}
         </div>
       </main>
-      {showOnboarding && <Onboarding onClose={closeOnboarding} />}
+      {showOnboarding && <Onboarding onClose={closeOnboarding} onRecordExpense={recordFirstExpense} />}
     </div>
   );
 }

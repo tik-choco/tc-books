@@ -70,8 +70,8 @@ it.each([
 
     expect(title()).toBe(welcome);
     expect(dialog.querySelector("button.ob-close")?.getAttribute("aria-label")).toBe(close);
-    expect(labels()).toEqual([start]);
-    act(() => actions()[0].click());
+    expect(labels()).toContain(start);
+    act(() => actions().find((button) => button.textContent === start)!.click());
 
     expect(labels()).toEqual([back, next]);
     act(() => actions()[1].click());
@@ -84,6 +84,47 @@ it.each([
     act(() => render(null, root));
     root.remove();
     localStorage.clear();
+    document.documentElement.lang = previousLang;
+  }
+});
+
+it.each([
+  ["ja", "最初の支出を記録する"],
+  ["en", "Record your first expense"],
+  ["zh-CN", "记录第一笔支出"],
+] as const)("starts a manual expense from the welcome dialog in %s", (locale, action) => {
+  const root = document.createElement("div");
+  const previousLang = document.documentElement.lang;
+  const previousUrl = window.location.href;
+  document.body.append(root);
+
+  try {
+    localStorage.clear();
+    window.history.replaceState(null, "", locale === "en" ? "#/settings" : "#/home");
+    setLocale(locale);
+    act(() => render(<App />, root));
+    const dialog = root.querySelector('[role="dialog"]')!;
+    const button = Array.from(dialog.querySelectorAll("button")).find((button) => button.textContent === action);
+    expect(button).toBeDefined();
+    act(() => button!.click());
+
+    expect(root.querySelector('[role="dialog"]')).toBeNull();
+    const amount = root.querySelector<HTMLInputElement>(".home-amount-input")!;
+    expect(document.activeElement).toBe(amount);
+    expect(root.querySelector(".home-kind-btn-active-expense")).not.toBeNull();
+
+    act(() => {
+      amount.value = "1234";
+      amount.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => amount.form!.requestSubmit());
+    act(() => root.querySelector<HTMLButtonElement>("#app-tab-journal")!.click());
+    expect(root.textContent).toContain("1,234");
+  } finally {
+    act(() => render(null, root));
+    root.remove();
+    localStorage.clear();
+    window.history.replaceState(null, "", previousUrl);
     document.documentElement.lang = previousLang;
   }
 });

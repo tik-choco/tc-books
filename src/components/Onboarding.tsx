@@ -26,7 +26,7 @@ import "../styles/onboarding.css";
 
 const STEP_COUNT = 3;
 
-export function Onboarding(props: { onClose: () => void }) {
+export function Onboarding(props: { onClose: () => void; onRecordExpense: () => void }) {
   const locale = useLocale();
   const t = messages[locale];
   const ai = AI_MESSAGES[locale];
@@ -115,10 +115,15 @@ export function Onboarding(props: { onClose: () => void }) {
               </button>
             )}
             {step === 0 && (
-              <button class="ob-btn ob-btn-accent" type="button" onClick={() => setStep(1)}>
-                {t.start}
-                <ArrowRight size={16} />
-              </button>
+              <>
+                <button class="ob-btn ob-btn-accent" type="button" onClick={props.onRecordExpense}>
+                  {t.recordFirstExpense}
+                </button>
+                <button class="ob-btn" type="button" onClick={() => setStep(1)}>
+                  {t.start}
+                  <ArrowRight size={16} />
+                </button>
+              </>
             )}
             {step === 1 && (
               <button class="ob-btn ob-btn-accent" type="button" onClick={() => setStep(2)}>
