@@ -81,6 +81,21 @@ it.each(["１２００", "1,200", "１，２００"])("records %s as 1200 yen", 
   expect(entry.lines.map(({ debit, credit }) => [debit, credit])).toEqual([[1200, 0], [0, 1200]]);
 });
 
+it("shows the full monthly totals for large yen amounts", () => {
+  enterAmount("12345678");
+  addEntry();
+  act(() => root.querySelector<HTMLButtonElement>(".home-kind-toggle button:nth-child(2)")!.click());
+  enterAmount("12345678");
+  addEntry();
+
+  const totals = root.querySelectorAll(".home-summary-value");
+  expect(Array.from(totals, (total) => total.textContent)).toEqual([
+    "¥12,345,678",
+    "¥12,345,678",
+    "+¥0",
+  ]);
+});
+
 it.each([
   { categoryMissing: true, methodMissing: true },
   { categoryMissing: false, methodMissing: true },
