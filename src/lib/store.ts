@@ -26,6 +26,7 @@ import { bytesToDataUrl, dataUrlToBytes } from "./image";
 import { storageAdd, storageGet } from "./mistClient";
 import { receiptNumberConflicts } from "./receipts";
 import { newBookRoom, validBookRoom } from "./bookRoom";
+import { nowIso } from "./journal";
 import { FUTURE_WINDOW, METADATA_KEY, readMetadata, recordChanges, recordKey, writeMetadata } from "./vault/metadata";
 import type { RecordKind, Revision } from "./vault/metadata";
 import { cachePart, MAX_PART_BYTES, partId, readPart, VAULT_PART_PREFIX } from "./vault/parts";
@@ -40,6 +41,7 @@ import type { ScopeConfig } from "@tik-choco/mistvault";
 const LEGACY_ENTRIES_KEY = "tc-books:journal-v1";
 const LEGACY_ACCOUNTS_KEY = "tc-books:accounts-v1";
 const LEGACY_DRAFTS_KEY = "tc-books:receipt-drafts-v1";
+const MCP_JOURNAL_HISTORY_PREFIX = "tc-books:mcp-journal-history-v1:";
 const BOOKS_KEY = "tc-books:books-v1";
 const CHANGE_EVENT = "tc-books-data-changed";
 
@@ -53,6 +55,9 @@ const BOOK_KINDS: BookKind[] = ["household", "circle", "business"];
 
 function entriesKey(bookId: string): string {
   return `${LEGACY_ENTRIES_KEY}:${bookId}`;
+}
+function mcpHistoryKey(book: Book): string {
+  return MCP_JOURNAL_HISTORY_PREFIX + JSON.stringify([book.id, book.createdAt]);
 }
 function accountsKey(bookId: string): string {
   return `${LEGACY_ACCOUNTS_KEY}:${bookId}`;
@@ -413,10 +418,42 @@ function withStorageRollback(keys: string[], update: () => void): void {
   }
 }
 
-function persistEntries(bookId: string, entries: JournalEntry[]): boolean {
+interface McpJournalChange {
+  tool: "add_journal_entry";
+  entry: JournalEntry;
+  undoneAt?: string;
+}
+
+function readMcpJournalHistory(key: string): McpJournalChange[] {
+  const raw = localStorage.getItem(key);
+  if (raw === null) return [];
+  const history: unknown = JSON.parse(raw);
+  if (!Array.isArray(history)) throw new Error("Invalid journal operation history");
+  return history.map(change => {
+    const entry = sanitizeEntry(change?.entry);
+    if (change?.tool !== "add_journal_entry" || !entry) throw new Error("Invalid journal operation");
+    return { tool: change.tool, entry, undoneAt: typeof change.undoneAt === "string" ? change.undoneAt : undefined };
+  });
+}
+
+function canUndoMcpChange(change: McpJournalChange, current: JournalEntry | undefined): boolean {
+  return !change.undoneAt && !!current && JSON.stringify(current) === JSON.stringify(change.entry);
+}
+
+export function loadMcpJournalHistory(book: Book) {
+  const history = readMcpJournalHistory(mcpHistoryKey(book));
+  if (!history.length) return [];
+  const entries = new Map(readEntriesRaw(book.id).map(entry => [entry.id, entry]));
+  return history.reverse().map(change => ({ ...change, canUndo: canUndoMcpChange(change, entries.get(change.entry.id)) }));
+}
+
+function persistEntries(bookId: string, entries: JournalEntry[], history?: { key: string; changes: McpJournalChange[] }): boolean {
   try {
     const before = readEntriesRaw(bookId);
-    withStorageRollback([entriesKey(bookId)], () => {
+    const keys = [entriesKey(bookId)];
+    if (history) keys.push(history.key);
+    withStorageRollback(keys, () => {
+      if (history) localStorage.setItem(history.key, JSON.stringify(history.changes));
       localStorage.setItem(entriesKey(bookId), JSON.stringify({ v: 1, entries }));
       recordChanges("entry", bookId, before.map(value => ({ id: value.id, value })), entries.map(value => ({ id: value.id, value })));
     });
@@ -645,12 +682,35 @@ export function upsertEntry(entry: JournalEntry): void {
   if (persistEntries(bookId, existing)) void requestPersistentStorage();
 }
 
-export function appendEntry(bookId: string, entry: JournalEntry): boolean {
+function appendJournalEntry(bookId: string, entry: JournalEntry, history?: { key: string; changes: McpJournalChange[] }): boolean {
   const existing = readEntriesRaw(bookId);
   if (existing.some(item => item.id === entry.id)) return false;
-  const saved = persistEntries(bookId, [...existing, entry]);
+  const saved = persistEntries(bookId, [...existing, entry], history);
   if (saved) void requestPersistentStorage();
   return saved;
+}
+
+export function appendEntry(bookId: string, entry: JournalEntry): boolean {
+  return appendJournalEntry(bookId, entry);
+}
+
+export function appendMcpEntry(book: Book, entry: JournalEntry): boolean {
+  const key = mcpHistoryKey(book);
+  const changes = readMcpJournalHistory(key);
+  changes.push({ tool: "add_journal_entry", entry });
+  return appendJournalEntry(book.id, entry, { key, changes });
+}
+
+export function undoMcpEntry(book: Book, entryId: string): boolean {
+  const currentBook = loadBooks().find(item => item.id === book.id);
+  if (currentBook?.createdAt !== book.createdAt || currentBook.roomId !== book.roomId) return false;
+  const key = mcpHistoryKey(book);
+  const changes = readMcpJournalHistory(key);
+  const change = changes.find(item => item.entry.id === entryId);
+  const entries = readEntriesRaw(book.id);
+  if (!change || !canUndoMcpChange(change, entries.find(entry => entry.id === entryId))) return false;
+  change.undoneAt = nowIso();
+  return persistEntries(book.id, entries.filter(entry => entry.id !== entryId), { key, changes });
 }
 
 export function deleteEntry(id: string): void {
@@ -797,6 +857,7 @@ export function subscribeBooks(cb: () => void): () => void {
       event.key === null ||
       event.key === BOOKS_KEY || event.key === INDEX_META_KEY ||
       event.key.startsWith(LEGACY_ENTRIES_KEY) ||
+      event.key.startsWith(MCP_JOURNAL_HISTORY_PREFIX) ||
       event.key.startsWith(LEGACY_ACCOUNTS_KEY) ||
       event.key.startsWith(LEGACY_DRAFTS_KEY) ||
       event.key.startsWith(VAULT_PART_PREFIX) ||
@@ -1017,7 +1078,8 @@ export function deleteBook(id: string): void {
   }
   const books = registry.books.filter((b) => b.id !== id);
   if (books.length === registry.books.length) return; // unknown id: no-op
-  const roomId = registry.books.find(b => b.id === id)!.roomId;
+  const book = registry.books.find(b => b.id === id)!;
+  const roomId = book.roomId;
   if (readIndexMetadata().scopes.find(s => s.roomId === roomId)?.pendingMigration) return;
 
   const activeBookId = registry.activeBookId === id ? books[0].id : registry.activeBookId;
@@ -1027,7 +1089,8 @@ export function deleteBook(id: string): void {
   const oldReceipts = readIssuedReceiptsRaw(id);
   const oldIssuer = safeGetItem(receiptIssuerKey(id)) === null ? [] : [{ id: "issuer", value: readReceiptIssuerNameRaw(id) }];
   try {
-    const keys = [BOOKS_KEY, INDEX_META_KEY, entriesKey(id), accountsKey(id), draftsKey(id), issuedReceiptsKey(id), receiptIssuerKey(id)];
+    const historyKey = mcpHistoryKey(book);
+    const keys = [BOOKS_KEY, INDEX_META_KEY, entriesKey(id), accountsKey(id), draftsKey(id), issuedReceiptsKey(id), receiptIssuerKey(id), historyKey];
     withStorageRollback(keys, () => {
       if (!persistRegistry({ v: 1, books, activeBookId })) throw new Error("Failed to update books registry");
       const deletion = readMetadata().records.find(r => r.kind === "book" && r.id === id && r.deleted)!;
@@ -1035,6 +1098,7 @@ export function deleteBook(id: string): void {
       scopeInfo(meta, roomId).deletion = { id, deletedAt: deletion.updatedAt };
       writeIndexMetadata(meta);
       localStorage.removeItem(entriesKey(id));
+      localStorage.removeItem(historyKey);
       localStorage.removeItem(accountsKey(id));
       localStorage.removeItem(draftsKey(id));
       localStorage.removeItem(issuedReceiptsKey(id));

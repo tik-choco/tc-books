@@ -1,9 +1,10 @@
-import { toolResult, type Provider, type ToolDefinition, type ToolHandler } from "@tik-choco/mistlib-mcp";
-import type { JournalEntry, JournalLine } from "../types";
+import type { Provider } from "@tik-choco/mistlib-mcp";
+import { toolResult, toolRisk, type ToolDefinition, type ToolHandler, type ToolRisk } from "@tik-choco/mistlib-mcp/mcp";
+import type { Book, JournalEntry, JournalLine } from "../types";
 import { accountById, allAccounts } from "./accounts";
 import { entryDebitTotal, newEntryId, nowIso, validateEntry } from "./journal";
 import { incomeStatement, trialBalance } from "./reports";
-import { appendEntry, getActiveBookId, loadBooks, loadEntries } from "./store";
+import { appendMcpEntry, getActiveBookId, loadBooks, loadEntries } from "./store";
 
 const bookId = { type: "string", minLength: 1, description: "Book ID from list_books." };
 const date = { type: "string", minLength: 10, maxLength: 10, description: "Calendar date in YYYY-MM-DD format." };
@@ -30,11 +31,22 @@ function calendarDate(value: unknown): string {
   return date;
 }
 
-export function registerBooksTools(provider: Pick<Provider, "registerTool">, isEnabled: () => boolean) {
+export function registerBooksTools(
+  provider: Pick<Provider, "registerTool">,
+  isEnabled: () => boolean,
+  allows: (book: Book, risk: ToolRisk) => boolean,
+) {
+  const catalog: Array<ToolDefinition & { name: string }> = [];
+
   function register(name: string, definition: ToolDefinition, run: (args: Parameters<ToolHandler>[0]) => object) {
+    const risk = toolRisk(definition.annotations);
+    catalog.push({ name, ...definition });
     provider.registerTool(name, definition, (args, { signal }) => {
       try {
         if (!isEnabled() || signal.aborted) throw new Error("MCP access is disabled or the request was cancelled.");
+        // Recheck writes after the asynchronous server confirmation and check
+        // reads here, since the SDK skips its confirmation hook for reads.
+        if (name !== "list_books" && !allows(requireBook(args.bookId), risk)) throw new Error("Access to this book is denied.");
         const result = run(args);
         return toolResult({ content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result });
       } catch (error) {
@@ -49,20 +61,21 @@ export function registerBooksTools(provider: Pick<Provider, "registerTool">, isE
   register("list_books", {
     description: "List books and the currently selected book.",
     inputSchema: { type: "object", additionalProperties: false },
-    annotations: { readOnlyHint: true },
-  }, () => ({
-    activeBookId: getActiveBookId(),
-    books: loadBooks().map(({ id, name, kind }) => ({ id, name, kind })),
-  }));
+    annotations: { readOnlyHint: true, destructiveHint: false },
+  }, () => {
+    const books = loadBooks().filter(book => allows(book, "read")).map(({ id, name, kind }) => ({ id, name, kind }));
+    const activeBookId = getActiveBookId();
+    return { activeBookId: books.some(book => book.id === activeBookId) ? activeBookId : null, books };
+  });
 
   register("list_accounts", {
     description: "List accounts for a book. Archived accounts cannot be used in new entries.",
     inputSchema: { type: "object", properties: { bookId }, required: ["bookId"], additionalProperties: false },
-    annotations: { readOnlyHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false },
   }, args => ({ accounts: allAccounts(requireBook(args.bookId)) }));
 
   register("add_journal_entry", {
-    description: "Add a balanced journal entry in whole yen. Each line has one positive side and one zero side. Requires browser confirmation.",
+    description: "Add a balanced journal entry in whole yen. Each line has one positive side and one zero side. Requires write access to the book.",
     inputSchema: {
       type: "object",
       properties: {
@@ -89,7 +102,7 @@ export function registerBooksTools(provider: Pick<Provider, "registerTool">, isE
     const errors = validateEntry(entry, id => accounts.find(account => account.id === id));
     if (!Number.isSafeInteger(entryDebitTotal(entry))) errors.push("The debit total exceeds the supported whole-yen amount.");
     if (errors.length) throw new Error(errors.join("\n"));
-    if (!appendEntry(book.id, entry)) throw new Error("The journal entry could not be saved.");
+    if (!appendMcpEntry(book, entry)) throw new Error("The journal entry could not be saved.");
     return { bookId: book.id, entry };
   });
 
@@ -101,7 +114,7 @@ export function registerBooksTools(provider: Pick<Provider, "registerTool">, isE
       required: ["bookId", "report"],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false },
   }, args => {
     const book = requireBook(args.bookId);
     const from = args.from === undefined ? undefined : calendarDate(args.from);
@@ -115,4 +128,5 @@ export function registerBooksTools(provider: Pick<Provider, "registerTool">, isE
       : incomeStatement(entries, range, resolveAccount);
     return { bookId: book.id, report: args.report, from: from ?? null, to: to ?? null, ...data };
   });
+  return catalog.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }

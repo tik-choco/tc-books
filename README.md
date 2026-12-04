@@ -43,14 +43,16 @@ You can change the display language in **Settings**.
 An approved connection can list books and accounts and retrieve trial balances and income statements.
 
 1. Start the local gateway with `mistl daemon start`. If its network is off, run `mistl network on`.
-2. In tc-books, open **Settings → AI Settings → MCP** and click **Enable MCP**. Run `mistl mcp pair` and enter the one-time code in tc-books. To allow journal additions, use `mistl mcp pair --write` instead. Review and approve the site origin and the `tc-books` tool list in the terminal.
+2. In tc-books, open **Settings → AI Settings → MCP** and click **Enable MCP**. Run `mistl mcp pair`, enter the one-time code, and choose the access for each book. The selected book starts with read-only access. To allow journal additions, run `mistl mcp pair --write` and select **Permissions approved in mistl** for the relevant book. Review and approve the site origin and tool list in the terminal.
 3. Register `mistl` as a local stdio MCP server in your client, with `mcp` as its argument. Keep the tc-books page open while calling its tools. Run `mistl mcp status` to check the connection and approved tools.
 
-MCP starts disabled on each page load. **Disable MCP** stops publication and keeps the pairing for the next time you enable it. **Forget pairing** removes the saved pairing. Journal additions require confirmation in the browser even when the gateway grants write access.
+MCP starts disabled on each page load. **Disable MCP** stops publication and keeps the pairing and book permissions for the next time you enable it. Choose **No access** to revoke access to a book, or **Forget pairing** to revoke the connection's permissions. For an existing pairing, choose which books to share in Settings. If the tool list changes, approve it again in mistl.
+
+**Activity on this browser** shows the journal entries the connection added and when. You can undo an addition while the entry is unchanged.
 
 | Tool | Inputs and result |
 | --- | --- |
-| `tc-books__list_books` | Takes no arguments. Returns book IDs, names, kinds and the selected book ID. |
+| `tc-books__list_books` | Takes no arguments. Returns IDs, names, and kinds for shared books. Includes the ID of the selected book when it is shared. |
 | `tc-books__list_accounts` | Takes `bookId`. Returns account IDs and details, including archived accounts. |
 | `tc-books__add_journal_entry` | Takes `bookId`, `date` (YYYY-MM-DD), `description` and `lines`. Each line has an active `accountId` and whole-yen `debit` and `credit` amounts, with one side zero. The totals must match. Returns the saved entry. |
 | `tc-books__get_report` | Takes `bookId`, `report` (`trial_balance` for account balances or `income_statement`), and optional inclusive `from` and `to` dates (YYYY-MM-DD). Returns the report in yen. |

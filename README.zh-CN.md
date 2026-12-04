@@ -43,14 +43,16 @@ npm run build --if-present
 获准的连接可以列出账簿和科目，并获取试算平衡表和损益表。
 
 1. 运行 `mistl daemon start` 启动本地网关。如果网络已关闭，运行 `mistl network on`。
-2. 在 tc-books 中打开 **设置 → AI 设置 → MCP**，点击 **启用 MCP**。运行 `mistl mcp pair`，并在 tc-books 中输入显示的一次性配对码。如需允许添加分录，请使用 `mistl mcp pair --write`。在终端中检查并批准网站来源和 `tc-books` 工具列表。
+2. 在 tc-books 中打开 **设置 → AI 设置 → MCP**，点击 **启用 MCP**。运行 `mistl mcp pair`，输入一次性配对码，并选择各账簿的访问权限。默认仅对当前账簿开放只读权限。如需允许添加分录，请使用 `mistl mcp pair --write`，并为相应账簿选择 **使用 mistl 批准的权限**。在终端中检查并批准网站来源和工具列表。
 3. 在 MCP 客户端中注册本地 stdio 服务器，命令为 `mistl`，参数为 `mcp`。使用工具时请保持 tc-books 页面打开。运行 `mistl mcp status` 查看连接和已批准的工具。
 
-每次加载页面时，MCP 默认停用。**停用 MCP** 会停止发布工具并保留配对，供下次启用时使用。**解除配对** 会删除已保存的配对。即使网关授予了写入权限，每次添加分录仍需在浏览器中确认。
+每次加载页面时，MCP 默认停用。**停用 MCP** 会停止发布工具，同时保留配对和账簿权限。选择 **禁止访问** 可撤销对应账簿的访问权限，选择 **解除配对** 可撤销该连接的权限。对于已有的配对，请在设置中选择要共享的账簿。工具列表变更后，请在 mistl 中重新批准。
+
+**此浏览器上的操作记录** 显示连接方添加的分录及添加时间。分录未被编辑时，可以撤销添加。
 
 | 工具 | 输入与结果 |
 | --- | --- |
-| `tc-books__list_books` | 无参数。返回账簿 ID、名称、类型和当前选中的账簿 ID。 |
+| `tc-books__list_books` | 无参数。返回共享账簿的 ID、名称和类型。当前选中的账簿已共享时，也会返回其 ID。 |
 | `tc-books__list_accounts` | 输入 `bookId`。返回科目 ID 和详细信息，包括已归档的科目。 |
 | `tc-books__add_journal_entry` | 输入 `bookId`、`date`（YYYY-MM-DD）、`description` 和 `lines`。每行须提供有效的 `accountId` 以及以整数日元计的 `debit` 和 `credit`，其中一方为 0。借贷合计必须相等。返回已保存的分录。 |
 | `tc-books__get_report` | 输入 `bookId`、`report`（含科目余额的 `trial_balance` 或 `income_statement`），以及可选的 `from` 和 `to`（YYYY-MM-DD，包含首尾两天）。返回以日元计的报表。 |

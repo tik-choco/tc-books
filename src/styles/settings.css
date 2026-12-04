@@ -167,6 +167,21 @@
   color: var(--text-subtle);
 }
 
+.settings-mcp-scopes {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  margin-block: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+}
+
+.settings-mcp-history {
+  display: grid;
+  gap: var(--space-3);
+  overflow-wrap: anywhere;
+}
+
 .settings-book-kind-row {
   display: flex;
   align-items: center;

@@ -1,9 +1,12 @@
-import type { Provider } from "@tik-choco/mistlib-mcp";
-import { getLocale } from "./locale";
+import type { Provider, Risk } from "@tik-choco/mistlib-mcp";
+import { canonicalBytes } from "@tik-choco/mistlib-mcp/wire";
+import type { Book } from "../types";
+import { BOOKS_MCP_NAMESPACE, confirmMcpBookCall, createMcpPairingStorage, mcpScopeAllows, type McpScopes } from "./mcpAccess";
 import { createMcpTransport } from "./mcpTransport";
 import { loadBooks } from "./store";
 
 let provider: Provider | undefined;
+let pairingScopes: McpScopes | undefined;
 
 export function currentBooksMcp() {
   return provider;
@@ -16,29 +19,35 @@ export async function enableBooksMcp(): Promise<Provider> {
     import("./mcpTools"),
   ]);
   if (provider) return provider;
+  let catalogDigest: string | undefined;
+  const allows = (book: Book, risk: Risk) => mcpScopeAllows(book, risk, catalogDigest);
   const instance = createProvider({
-    namespace: "tc-books",
+    namespace: BOOKS_MCP_NAMESPACE,
     title: "tc-books",
     transport: createMcpTransport(),
-    confirm: ({ arguments: args, signal }) => {
-      if (provider !== instance || signal.aborted) return false;
-      const book = loadBooks().find(item => item.id === args.bookId);
-      if (!book) return false;
-      const prompt = {
-        ja: "この帳簿に仕訳を追加しますか？",
-        en: "Add this journal entry to the book?",
-        "zh-CN": "要将此分录添加到该账簿吗？",
-      }[getLocale()];
-      return window.confirm(`${prompt}\n\n${JSON.stringify({ book: book.name, ...args }, null, 2)}`);
-    },
+    storage: createMcpPairingStorage(() => pairingScopes),
+    confirm: request => provider === instance && confirmMcpBookCall(request, loadBooks, allows),
   });
   try {
-    registerBooksTools(instance, () => provider === instance);
+    const catalog = registerBooksTools(instance, () => provider === instance, allows);
+    void crypto.subtle.digest("SHA-256", Uint8Array.from(canonicalBytes(catalog))).then(digest => {
+      catalogDigest = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+    }).catch(() => { /* No grant is usable without its catalog digest. */ });
     provider = instance;
     return instance;
   } catch (error) {
     await instance.dispose().catch(() => {});
     throw error;
+  }
+}
+
+export async function pairBooksMcp(code: string, scopes: McpScopes): Promise<void> {
+  if (!provider || pairingScopes) throw new Error("MCP pairing is unavailable");
+  pairingScopes = scopes;
+  try {
+    await provider.pair(code);
+  } finally {
+    pairingScopes = undefined;
   }
 }
 

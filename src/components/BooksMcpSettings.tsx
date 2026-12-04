@@ -1,11 +1,21 @@
 import { useEffect, useState } from "preact/hooks";
 import type { ProviderStatus } from "@tik-choco/mistlib-mcp";
+import type { Book } from "../types";
+import { entryDebitTotal } from "../lib/journal";
 import { useLocale } from "../lib/locale";
-import { currentBooksMcp, disableBooksMcp, enableBooksMcp } from "../lib/mcpProvider";
+import { isMcpAccessStorageKey, loadMcpPermissions, mcpBookKey, MCP_SCOPES, saveMcpScope, type McpScope, type McpScopes } from "../lib/mcpAccess";
+import { currentBooksMcp, disableBooksMcp, enableBooksMcp, pairBooksMcp } from "../lib/mcpProvider";
+import { getActiveBook, loadBooks, loadMcpJournalHistory, subscribeBooks, undoMcpEntry } from "../lib/store";
 
 export const booksMcpLabels = {
   ja: {
-    description: "mistl とペアリングして承認すると、接続先が帳簿、残高、レポートを読み取れます。仕訳の追加は毎回確認します。",
+    description: "mistl との接続で共有する帳簿とアクセス範囲を選べます。",
+    permissions: "帳簿ごとのアクセス",
+    permissionsHint: "書き込みと削除の承認は mistl で行います。ここでは、帳簿ごとにその承認を適用する範囲を選べます。",
+    scopes: { none: "アクセスなし", read: "読み取りのみ", gateway: "mistl で承認した範囲", write: "読み取りと承認済みの書き込み", destructive: "読み取りと承認済みの削除" },
+    scopeFailed: "アクセス範囲を保存できませんでした。もう一度お試しください。",
+    history: "このブラウザーの操作履歴", historyFailed: "操作履歴を読み込めませんでした。", noHistory: "まだ接続先からの変更はありません。",
+    add_journal_entry: "仕訳を追加", undo: "追加を取り消す", undone: "取り消し済み", undoFailed: "仕訳の追加を取り消せませんでした。仕訳の現在の状態を確認してください。",
     pairingHint: "mistl mcp pair に表示されたワンタイムコードを入力してください。",
     enable: "MCP を有効にする", disable: "MCP を無効にする", code: "ワンタイムコード",
     pair: "ペアリング", unpair: "ペアリングを解除", enableFailed: "MCP を有効にできませんでした。ページを再読み込みして、もう一度有効にしてください。",
@@ -15,7 +25,13 @@ export const booksMcpLabels = {
     unpaired: "ペアリング待ち", connecting: "接続中", connected: "接続済み", error: "mistl に接続できませんでした。mistl が起動していることを確認し、もう一度接続してください。",
   },
   en: {
-    description: "Pair with mistl and approve the connection to share books, balances, and reports. Each journal entry requires your confirmation.",
+    description: "Choose which books to share with mistl and what the connection can access.",
+    permissions: "Access by book",
+    permissionsHint: "Approve writes and deletions in mistl. Choose which of those permissions apply to each book here.",
+    scopes: { none: "No access", read: "Read only", gateway: "Permissions approved in mistl", write: "Read and approved writes", destructive: "Read and approved deletions" },
+    scopeFailed: "Could not save access. Try again.",
+    history: "Activity on this browser", historyFailed: "Could not load activity.", noHistory: "No changes from the connection yet.",
+    add_journal_entry: "Added journal entry", undo: "Undo addition", undone: "Undone", undoFailed: "Could not undo the addition. Check the current journal entry.",
     pairingHint: "Enter the one-time code shown by mistl mcp pair.",
     enable: "Enable MCP", disable: "Disable MCP", code: "One-time code",
     pair: "Pair", unpair: "Forget pairing", enableFailed: "Could not enable MCP. Reload the page and try enabling it again.",
@@ -25,7 +41,13 @@ export const booksMcpLabels = {
     unpaired: "Waiting for pairing", connecting: "Connecting", connected: "Connected", error: "Could not connect to mistl. Make sure mistl is running, then try connecting again.",
   },
   "zh-CN": {
-    description: "与 mistl 配对并批准连接后，客户端可以读取账簿、余额和报表。每次添加分录都需要您确认。",
+    description: "选择与 mistl 共享的账簿及其访问范围。",
+    permissions: "各账簿的访问权限",
+    permissionsHint: "请在 mistl 中批准写入和删除权限，然后在这里选择每本账簿适用的权限。",
+    scopes: { none: "禁止访问", read: "只读", gateway: "使用 mistl 批准的权限", write: "读取和已批准的写入", destructive: "读取和已批准的删除" },
+    scopeFailed: "无法保存访问权限，请重试。",
+    history: "此浏览器上的操作记录", historyFailed: "无法加载操作记录。", noHistory: "连接方尚未进行任何更改。",
+    add_journal_entry: "添加了分录", undo: "撤销添加", undone: "已撤销", undoFailed: "无法撤销添加，请检查当前分录。",
     pairingHint: "请输入 mistl mcp pair 显示的一次性配对码。",
     enable: "启用 MCP", disable: "停用 MCP", code: "一次性配对码",
     pair: "配对", unpair: "解除配对", enableFailed: "无法启用 MCP。请重新加载页面，然后再次启用。",
@@ -36,16 +58,48 @@ export const booksMcpLabels = {
   },
 };
 
-type ActionError = "enableFailed" | "disableFailed" | "pairFailed" | "unpairFailed";
+type ActionError = "enableFailed" | "disableFailed" | "pairFailed" | "unpairFailed" | "scopeFailed" | "undoFailed";
+
+function defaultScopes(): McpScopes {
+  return { [mcpBookKey(getActiveBook())]: "read" };
+}
+
+function readHistory(books: Book[]) {
+  try {
+    return books.flatMap(book => loadMcpJournalHistory(book).map(change => ({ book, ...change })))
+      .sort((a, b) => b.entry.createdAt.localeCompare(a.entry.createdAt));
+  } catch {
+    return undefined;
+  }
+}
 
 export function BooksMcpSettings() {
-  const copy = booksMcpLabels[useLocale()];
+  const locale = useLocale();
+  const copy = booksMcpLabels[locale];
+  const yen = new Intl.NumberFormat(locale, { style: "currency", currency: "JPY" });
   const [provider, setProvider] = useState(currentBooksMcp);
   const [status, setStatus] = useState<ProviderStatus>({ state: "unpaired" });
+  const [books, setBooks] = useState(loadBooks);
+  const [history, setHistory] = useState(() => readHistory(books));
+  const [permissions, setPermissions] = useState(() => loadMcpPermissions(books));
+  const [draftScopes, setDraftScopes] = useState(defaultScopes);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<ActionError>();
   const error = actionError ?? (provider && status.state === "error" ? "error" : undefined);
+  useEffect(() => subscribeBooks(() => {
+    const currentBooks = loadBooks();
+    setBooks(currentBooks);
+    setHistory(readHistory(currentBooks));
+    setPermissions(loadMcpPermissions(currentBooks));
+  }), []);
+  useEffect(() => {
+    function onStorage(event: StorageEvent) {
+      if (isMcpAccessStorageKey(event.key)) setPermissions(loadMcpPermissions(loadBooks()));
+    }
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
   useEffect(() => {
     if (!provider) return;
     const unsubscribe = provider.onStatus(setStatus);
@@ -65,6 +119,24 @@ export function BooksMcpSettings() {
     }
   }
 
+  function scopeFields(scopes: McpScopes, update: (book: Book, scope: McpScope) => void) {
+    return (
+      <fieldset class="settings-mcp-scopes" disabled={busy}>
+        <legend>{copy.permissions}</legend>
+        <p class="settings-field-hint">{copy.permissionsHint}</p>
+        {books.map(book => (
+          <label key={mcpBookKey(book)} class="settings-field">
+            {book.name}
+            <select value={scopes[mcpBookKey(book)] ?? "none"}
+              onChange={event => update(book, event.currentTarget.value as McpScope)}>
+              {MCP_SCOPES.map(scope => <option key={scope} value={scope}>{copy.scopes[scope]}</option>)}
+            </select>
+          </label>
+        ))}
+      </fieldset>
+    );
+  }
+
   return (
     <section class="settings-section" aria-labelledby="books-mcp-heading">
       <h2 class="settings-heading" id="books-mcp-heading">MCP</h2>
@@ -76,12 +148,14 @@ export function BooksMcpSettings() {
               {status.state !== "error" && copy[status.state]} {status.fingerprint && <code>{status.fingerprint}</code>}
             </p>
           )}
-          {!status.fingerprint && status.state !== "connecting" && (
+          {!permissions && !status.fingerprint && status.state !== "connecting" && (
             <form onSubmit={event => {
               event.preventDefault();
               if (busy || !code.trim()) return;
               void run("pairFailed", async () => {
-                await provider.pair(code.trim());
+                await pairBooksMcp(code.trim(), draftScopes);
+                setPermissions(loadMcpPermissions(loadBooks()));
+                setDraftScopes(defaultScopes());
                 setCode("");
               });
             }}>
@@ -92,11 +166,14 @@ export function BooksMcpSettings() {
                   aria-describedby="books-mcp-pairing-hint"
                   onInput={event => setCode(event.currentTarget.value)} />
               </label>
+              {scopeFields(draftScopes, (book, scope) => setDraftScopes(scopes => ({ ...scopes, [mcpBookKey(book)]: scope })))}
               <button type="submit" disabled={busy || !code.trim()}>{copy.pair}</button>
             </form>
           )}
           <button type="button" disabled={busy} onClick={() => void run("unpairFailed", async () => {
             await provider.unpair();
+            setPermissions(loadMcpPermissions(loadBooks()));
+            setDraftScopes(defaultScopes());
             setCode("");
           })}>{copy.unpair}</button>
           <button type="button" disabled={busy} onClick={() => void run("disableFailed", async () => {
@@ -113,6 +190,33 @@ export function BooksMcpSettings() {
           setProvider(instance);
         })}>{copy.enable}</button>
       )}
+      {permissions && scopeFields(permissions.scopes, (book, scope) => void run("scopeFailed", () => {
+        try {
+          saveMcpScope(permissions.key, book, scope);
+        } finally {
+          setPermissions(loadMcpPermissions(loadBooks()));
+        }
+      }))}
+      <details>
+        <summary>{copy.history}</summary>
+        {!history && <p role="alert">{copy.historyFailed}</p>}
+        {history?.length === 0 && <p>{copy.noHistory}</p>}
+        {!!history?.length && (
+          <ul class="settings-mcp-history">
+            {history.map(({ book, tool, entry, canUndo, undoneAt }) => (
+              <li key={JSON.stringify([book.id, entry.id])}>
+                <time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString(locale)}</time>
+                <p>{book.name} · {copy[tool]} · {entry.date} · {yen.format(entryDebitTotal(entry))}</p>
+                {entry.description && <p>{entry.description}</p>}
+                {undoneAt && <p>{copy.undone} · <time dateTime={undoneAt}>{new Date(undoneAt).toLocaleString(locale)}</time></p>}
+                {canUndo && <button type="button" disabled={busy} onClick={() => void run("undoFailed", () => {
+                  if (!undoMcpEntry(book, entry.id)) throw new Error("Journal entry changed");
+                })}>{copy.undo}</button>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </details>
       {error && <p role="alert">{copy[error]}</p>}
     </section>
   );
