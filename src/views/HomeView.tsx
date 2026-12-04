@@ -84,6 +84,7 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
   const locale = useLocale();
   const t = messages[locale];
   const [month, setMonth] = useState<string>(() => todayYmd().slice(0, 7));
+  const monthLabel = useRef<HTMLButtonElement>(null);
   const [entries, setEntries] = useState<JournalEntry[]>(() => loadEntries());
 
   useEffect(() => subscribeBooks(() => setEntries(loadEntries())), []);
@@ -102,8 +103,9 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
   const [amount, setAmount] = useState<string>("");
   const [date, setDate] = useState<string>(() => todayYmd());
   const [memo, setMemo] = useState<string>("");
-  const [savedEntry, setSavedEntry] = useState<{ id: string; bookId: string } | null>(null);
+  const [savedEntry, setSavedEntry] = useState<{ id: string; bookId: string; month: string } | null>(null);
   const confirmedEntry = savedEntry?.bookId === getActiveBookId() ? savedEntry : null;
+  const otherSavedMonth = confirmedEntry && confirmedEntry.month !== month ? confirmedEntry.month : null;
   const [invalidFields, setInvalidFields] = useState<QuickField[]>([]);
   const focusTarget = useRef<HTMLElement | null>(null);
   const formId = useId();
@@ -262,7 +264,7 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
       setFormError(t.quickEntryFailed);
       return;
     }
-    setSavedEntry({ id: entry.id, bookId });
+    setSavedEntry({ id: entry.id, bookId, month: entry.date.slice(0, 7) });
     setEntries(loadEntries());
     setAmount("");
     setMemo("");
@@ -286,6 +288,7 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
         <button
           type="button"
           class="home-month-label"
+          ref={monthLabel}
           onClick={() => setMonth(todayYmd().slice(0, 7))}
           title={t.backToThisMonth}
         >
@@ -468,12 +471,30 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
           </button>
         </form>
         <div class="home-save-status" role="status">
-          {confirmedEntry && <span key={confirmedEntry.id}>{t.quickEntrySaved}</span>}
+          {confirmedEntry && (
+            <span key={confirmedEntry.id}>
+              {otherSavedMonth
+                ? t.quickEntrySavedInMonth.replace("{month}", formatMonthLabel(otherSavedMonth, locale))
+                : t.quickEntrySaved}
+            </span>
+          )}
         </div>
-        {confirmedEntry && onViewEntry && (
-          <button type="button" class="btn home-view-entry" onClick={() => onViewEntry(confirmedEntry.id)}>
-            {t.viewInJournal}
-          </button>
+        {confirmedEntry && (
+          <div class="home-save-actions">
+            {otherSavedMonth && (
+              <button type="button" class="btn" onClick={() => {
+                setMonth(otherSavedMonth);
+                monthLabel.current?.focus();
+              }}>
+                {t.showSavedMonth}
+              </button>
+            )}
+            {onViewEntry && (
+              <button type="button" class="btn home-view-entry" onClick={() => onViewEntry(confirmedEntry.id)}>
+                {t.viewInJournal}
+              </button>
+            )}
+          </div>
         )}
       </section>
 

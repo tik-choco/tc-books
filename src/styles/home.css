@@ -441,8 +441,14 @@
 }
 
 .home-save-status:not(:empty),
-.home-view-entry {
+.home-save-actions:not(:empty) {
   margin-top: var(--space-3);
+}
+
+.home-save-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 /* --- 空状態 ---------------------------------------------------------------- */
