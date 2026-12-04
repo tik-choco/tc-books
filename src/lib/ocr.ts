@@ -292,16 +292,22 @@ async function streamCompletion(
   return full;
 }
 
-export async function scanReceipt(dataUrl: string, options?: ScanReceiptOptions): Promise<ReceiptScan> {
+function resolveReceiptModels() {
   const config = loadSharedConfig();
   const localSettings = loadLocalSettings();
   const resolved = resolveModel(config, localSettings.tasks.vision.ref);
-  if (!resolved) {
-    throw new Error(aiMessages().modelRequired);
-  }
-
   const extractTarget = resolveModel(config, localSettings.tasks.extract.ref);
-  if (!extractTarget) throw new Error(aiMessages().modelRequired);
+  return resolved && extractTarget ? { resolved, extractTarget, localSettings } : null;
+}
+
+export function canScanReceipt(): boolean {
+  return resolveReceiptModels() !== null;
+}
+
+export async function scanReceipt(dataUrl: string, options?: ScanReceiptOptions): Promise<ReceiptScan> {
+  const targets = resolveReceiptModels();
+  if (!targets) throw new Error(aiMessages().modelRequired);
+  const { resolved, extractTarget, localSettings } = targets;
 
   // Stage 1: transcribe only. Vision models are good readers but bad JSON
   // formatters, so this call asks for nothing but plain text.

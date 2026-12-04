@@ -27,11 +27,13 @@ import type { JSX } from "preact";
 import { Check, CircleAlert, ImagePlus, LoaderCircle, RefreshCw, ScanLine, Trash2, X } from "lucide-preact";
 import type { ImageInput } from "../lib/image";
 import { compressImageDataUrl, readImageFile } from "../lib/image";
-import { scanReceipt } from "../lib/ocr";
+import { canScanReceipt, scanReceipt } from "../lib/ocr";
 import type { ReceiptDraft, ReceiptDraftForm, ReceiptScan } from "../types";
 import { paymentMethods, quickExpenseCategories } from "../lib/accounts";
 import { buildQuickEntry, todayYmd, validateEntry } from "../lib/journal";
 import { deleteReceiptDraft, loadReceiptDrafts, subscribeBooks, upsertEntry, upsertReceiptDraft } from "../lib/store";
+import { useLocale } from "../lib/locale";
+import { messages } from "../lib/messages";
 import type { JournalEntry } from "../types";
 import "../styles/ocr.css";
 
@@ -80,6 +82,8 @@ export function ReceiptImportButton(props: {
   label?: string;
   onCreated?: (entry: JournalEntry) => void;
 }): JSX.Element {
+  const t = messages[useLocale()];
+  const [scanAvailable, setScanAvailable] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [stage, setStage] = useState<Stage>("pick");
   const [image, setImage] = useState<ImageInput | null>(null);
@@ -173,6 +177,7 @@ export function ReceiptImportButton(props: {
   }
 
   function openModal() {
+    setScanAvailable(canScanReceipt());
     resetToPick();
     setIsOpen(true);
   }
@@ -394,26 +399,33 @@ export function ReceiptImportButton(props: {
         <div class="ocr-modal-body">
           {stage === "pick" && (
             <>
-              <div
-                class={`ocr-dropzone${isDragOver ? " ocr-dropzone-active" : ""}`}
-                onDragOver={(event) => {
-                  event.preventDefault();
-                  setIsDragOver(true);
-                }}
-                onDragLeave={() => setIsDragOver(false)}
-                onDrop={onDrop}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <ImagePlus size={28} />
-                <p>画像をドラッグ&ドロップ、またはクリックして選択</p>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  class="ocr-file-input"
-                  onChange={onPickFile}
-                />
-              </div>
+              {scanAvailable ? (
+                <div
+                  class={`ocr-dropzone${isDragOver ? " ocr-dropzone-active" : ""}`}
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    setIsDragOver(true);
+                  }}
+                  onDragLeave={() => setIsDragOver(false)}
+                  onDrop={onDrop}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <ImagePlus size={28} />
+                  <p>画像をドラッグ&ドロップ、またはクリックして選択</p>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    class="ocr-file-input"
+                    onChange={onPickFile}
+                  />
+                </div>
+              ) : (
+                <p>
+                  {t.receiptScanSetup}{" "}
+                  <a href="#/settings" onClick={closeModal}>{t.settings}</a>
+                </p>
+              )}
 
               {drafts.length > 0 && (
                 <div class="ocr-draft-list">

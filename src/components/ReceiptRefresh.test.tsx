@@ -1,3 +1,4 @@
+import { emptyLlmConfig, saveLlmConfig } from "@tik-choco/mistai/llm-config";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -20,7 +21,7 @@ import { partId, VAULT_PART_PREFIX, writePart } from "../lib/vault/parts";
 
 let root: HTMLDivElement;
 beforeEach(() => { localStorage.clear(); blobs.clear(); root = document.createElement("div"); document.body.append(root); });
-afterEach(() => { act(() => render(null, root)); root.remove(); localStorage.clear(); });
+afterEach(() => { act(() => render(null, root)); root.remove(); localStorage.clear(); vi.unstubAllGlobals(); });
 
 it("refreshes an open issuer form while preserving an unfinished edit", () => {
   saveReceiptIssuerName("Original");
@@ -35,6 +36,49 @@ it("refreshes an open issuer form while preserving an unfinished edit", () => {
   act(() => { issuer.value = "Unfinished"; issuer.dispatchEvent(new Event("input", { bubbles: true })); });
   act(() => saveReceiptIssuerName("Later restore"));
   expect(issuer.value).toBe("Unfinished");
+});
+
+it.each([
+  ["ja", "レシート画像を選ぶ前に、設定で文字認識をセットアップしてください。", "設定"],
+  ["en", "Set up receipt text recognition in Settings before choosing an image.", "Settings"],
+  ["zh-CN", "请先在设置中配置收据文字识别，再选择图片。", "设置"],
+])("shows receipt setup in %s before offering a file picker", async (locale, note, settings) => {
+  localStorage.setItem("tc-books:locale", locale);
+  act(() => render(<ReceiptImportButton />, root));
+  await act(async () => { root.querySelector("button")!.click(); });
+
+  const link = root.querySelector('a[href="#/settings"]');
+  expect(link?.textContent).toBe(settings);
+  expect(link?.parentElement?.textContent).toContain(note);
+  expect(root.querySelector('input[type="file"]')).toBeNull();
+});
+
+it("recognizes a selected receipt when configured", async () => {
+  const config = emptyLlmConfig();
+  config.providers = [{ id: "test", label: "Test", baseUrl: "https://example.test/v1", apiKey: "" }];
+  config.defaultModel = { providerId: "test", model: "receipt" };
+  saveLlmConfig(config);
+  const fetchReceipt = vi.fn()
+    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "Test shop 500" } }] }))
+    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: '{"vendor":"Test shop","total":500}' } }] }));
+  vi.stubGlobal("fetch", fetchReceipt);
+
+  act(() => render(<ReceiptImportButton />, root));
+  await act(async () => { root.querySelector("button")!.click(); });
+  expect(root.querySelector('a[href="#/settings"]')).toBeNull();
+
+  const picker = root.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const transfer = new DataTransfer();
+  transfer.items.add(new File(["receipt"], "receipt.png", { type: "image/png" }));
+  await act(async () => {
+    picker.files = transfer.files;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+
+  await vi.waitFor(() => {
+    expect(root.querySelector<HTMLInputElement>('input[placeholder="店名"]')?.value).toBe("Test shop");
+  });
+  expect(fetchReceipt).toHaveBeenCalledTimes(2);
 });
 
 it("shows a restored draft when its image part arrives after the checkpoint", async () => {
