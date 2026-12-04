@@ -1,5 +1,8 @@
 // @vitest-environment node
+import { createProvider } from "@tik-choco/mistlib-mcp";
 import { beforeEach, expect, it, vi } from "vitest";
+import { createMcpTransport } from "./mcpTransport";
+import { rooms } from "./network";
 
 type EventListener = (type: number, from: string, payload: unknown, room: string) => void;
 const fake = vi.hoisted(() => {
@@ -13,6 +16,7 @@ const fake = vi.hoisted(() => {
     node,
     getNode: vi.fn(async () => node),
     listeners,
+    resetSharedScope: undefined as (() => void) | undefined,
     emit(...args: Parameters<EventListener>) {
       for (const listener of listeners) listener(...args);
     },
@@ -33,16 +37,26 @@ vi.mock("./mistClient", () => ({
   },
 }));
 
-let createMcpTransport: typeof import("./mcpTransport").createMcpTransport;
-let rooms: typeof import("./network").rooms;
+vi.mock("@tik-choco/mistai", async importOriginal => {
+  const mistai = await importOriginal<typeof import("@tik-choco/mistai")>();
+  return {
+    ...mistai,
+    createSharedNodeScope(createNode: Parameters<typeof mistai.createSharedNodeScope>[0]) {
+      let scope = mistai.createSharedNodeScope(createNode);
+      // Reset room membership between tests while keeping the real shared-node implementation.
+      fake.resetSharedScope = () => {
+        scope = mistai.createSharedNodeScope(createNode);
+      };
+      return (nodeId: string) => scope(nodeId);
+    },
+  };
+});
 
-beforeEach(async () => {
-  vi.resetModules();
+beforeEach(() => {
   vi.clearAllMocks();
   fake.listeners.clear();
   fake.node.joinRoomAsync.mockReset().mockResolvedValue(undefined);
-  ({ createMcpTransport } = await import("./mcpTransport"));
-  ({ rooms } = await import("./network"));
+  fake.resetSharedScope?.();
 });
 
 it("round-trips raw bytes to the specified peer through the existing node", async () => {
@@ -185,7 +199,6 @@ it("releases subscriptions on a failed or cancelled join and can retry", async (
 });
 
 it("releases the provider's room subscription when the user unpairs", async () => {
-  const { createProvider } = await import("@tik-choco/mistlib-mcp");
   const storage = new Map<string, string>();
   const transport = createMcpTransport();
   vi.stubGlobal("location", new URL("https://books.test"));
