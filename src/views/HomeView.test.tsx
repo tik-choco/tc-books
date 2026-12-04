@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { emptyLlmConfig, saveLlmConfig } from "@tik-choco/mistai/llm-config";
 import { paymentMethods, quickExpenseCategories } from "../lib/accounts";
 import { setLocale } from "../lib/locale";
 import { loadEntries } from "../lib/store";
@@ -30,6 +31,60 @@ afterEach(() => {
   localStorage.clear();
   vi.mocked(quickExpenseCategories).mockReset();
   vi.mocked(paymentMethods).mockReset();
+  vi.unstubAllGlobals();
+});
+
+function enterMemo(value: string) {
+  const memo = root.querySelector<HTMLInputElement>('label.home-field input[type="text"]')!;
+  act(() => {
+    memo.value = value;
+    memo.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it.each([
+  ["ja", "AIで振り分けるには、設定でAIモデルを設定してください。"],
+  ["en", "Set up an AI model in Settings to get category suggestions."],
+  ["zh-CN", "请先在设置中配置 AI 模型，以获取类别推荐。"],
+] as const)("disables AI categorization and explains setup in %s", (locale, message) => {
+  const previousLang = document.documentElement.lang;
+  try {
+    act(() => setLocale(locale));
+    enterMemo("Coffee");
+    const button = root.querySelector<HTMLButtonElement>(".home-ai-btn")!;
+    expect(button.disabled).toBe(true);
+    const hint = root.querySelector(".home-ai-hint")!;
+    expect(hint.textContent).toBe(message);
+    expect(button.getAttribute("aria-describedby")).toBe(hint.id);
+  } finally {
+    document.documentElement.lang = previousLang;
+  }
+});
+
+it("still applies a suggestion when a model is configured", async () => {
+  const config = emptyLlmConfig();
+  config.providers = [{ id: "test", label: "Test", baseUrl: "https://example.test/v1", apiKey: "test" }];
+  config.defaultModel = { providerId: "test", model: "test-model" };
+  const category = quickExpenseCategories()[1];
+  const content = JSON.stringify({ description: "Coffee", amount: 300, debitAccountId: category.id });
+  const fetch = vi.fn().mockImplementation(async () => new Response(
+    JSON.stringify({ choices: [{ message: { content } }] }),
+    { headers: { "Content-Type": "application/json" } },
+  ));
+  vi.stubGlobal("fetch", fetch);
+
+  act(() => saveLlmConfig(config));
+  const button = root.querySelector<HTMLButtonElement>(".home-ai-btn")!;
+  expect(button.disabled).toBe(true);
+  expect(root.querySelector(".home-ai-hint")).toBeNull();
+  enterMemo("Coffee 300");
+  expect(button.disabled).toBe(false);
+
+  await act(async () => button.click());
+  expect(fetch).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(amount.value).toBe("300"));
+  expect(root.querySelector(".home-chip-active")?.textContent).toBe(category.name);
+  expect(button.disabled).toBe(false);
 });
 
 function enterAmount(value: string) {

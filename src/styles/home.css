@@ -242,7 +242,8 @@
   color: var(--text);
 }
 
-.home-amount-hint {
+.home-amount-hint,
+.home-ai-hint {
   margin: 0;
   font-size: 0.82rem;
   color: var(--text-muted);

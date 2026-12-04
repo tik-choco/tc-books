@@ -4,6 +4,8 @@
 // 別workerが並行実装中のため、docs/CONTRACTS.md のシグネチャのみを頼りに実装している。
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
+import { resolveModel } from "@tik-choco/mistai/llm-config";
+import { useLlmConfig } from "@tik-choco/mistai/preact";
 import {
   ChartPie,
   ChevronLeft,
@@ -33,6 +35,7 @@ import { suggestEntry } from "../lib/suggest";
 import type { SuggestAccountOption } from "../lib/suggest";
 import { useLocale } from "../lib/locale";
 import { messages } from "../lib/messages";
+import { loadLocalSettings, subscribeLocalSettings } from "../lib/llmSettings";
 import { parseQuickAmount, quickAmountError, quickEntryMessages, type QuickField } from "./quickEntryValidation";
 import "../styles/home.css";
 
@@ -83,6 +86,10 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
 }): JSX.Element {
   const locale = useLocale();
   const t = messages[locale];
+  const { config } = useLlmConfig();
+  const [llmSettings, setLlmSettings] = useState(loadLocalSettings);
+  useEffect(() => subscribeLocalSettings(() => setLlmSettings(loadLocalSettings())), []);
+  const canSuggestCategory = !!resolveModel(config, llmSettings.tasks.default.ref);
   const [month, setMonth] = useState<string>(() => todayYmd().slice(0, 7));
   const monthLabel = useRef<HTMLButtonElement>(null);
   const [entries, setEntries] = useState<JournalEntry[]>(() => loadEntries());
@@ -110,6 +117,7 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
   const focusTarget = useRef<HTMLElement | null>(null);
   const formId = useId();
   const amountHintId = entries.length === 0 ? `${formId}-amount-hint` : undefined;
+  const aiHintId = canSuggestCategory ? undefined : `${formId}-ai-hint`;
   const [formError, setFormError] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState<boolean>(false);
   const [aiError, setAiError] = useState<{
@@ -190,7 +198,7 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
 
   async function handleAiAssist() {
     const text = memo.trim();
-    if (!text || aiLoading) return;
+    if (!canSuggestCategory || !text || aiLoading) return;
     setAiLoading(true);
     setAiError(null);
     try {
@@ -455,13 +463,15 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
             <button
               type="button"
               class={`home-ai-btn${aiLoading ? " home-ai-btn-loading" : ""}`}
-              disabled={aiLoading || !memo.trim()}
+              disabled={!canSuggestCategory || aiLoading || !memo.trim()}
+              aria-describedby={aiHintId}
               onClick={handleAiAssist}
             >
               <Sparkles size={16} />
               <span>{aiLoading ? t.suggestingCategory : t.suggestCategory}</span>
             </button>
           </div>
+          {aiHintId && <p id={aiHintId} class="home-ai-hint">{t.suggestCategorySetup}</p>}
           {aiError && <p class="home-form-error">{(locale === "ja" ? aiError.detail : undefined) ?? t[aiError.key]}</p>}
 
           {formError && <p class="home-form-error">{locale === "ja" ? formError : t.quickEntryFailed}</p>}
