@@ -348,11 +348,16 @@ select:focus-visible {
 .ledger-view {
   display: grid;
   grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   gap: var(--space-5);
   height: 100%;
   max-width: 1440px;
   margin: 0 auto;
   padding: var(--space-5);
+}
+
+.ledger-view > .view-purpose {
+  grid-column: 1 / -1;
 }
 
 .ledger-sidebar {
@@ -569,6 +574,10 @@ select:focus-visible {
     display: block;
     height: auto;
     padding: var(--space-4);
+  }
+
+  .ledger-view > .view-purpose {
+    margin-bottom: var(--space-4);
   }
 
   .ledger-sidebar {

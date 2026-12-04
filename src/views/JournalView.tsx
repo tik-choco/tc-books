@@ -94,6 +94,7 @@ export function JournalView({ focusEntryId }: { focusEntryId?: string }): JSX.El
   return (
     <div class="jv-view">
       <div class="jv-inner">
+        <p class="view-purpose">{t.tourJournal}</p>
         <div class="jv-toolbar">
           <div class="jv-filters">
             <select class="jv-select" value={month} onChange={(e) => setMonth(e.currentTarget.value)}>

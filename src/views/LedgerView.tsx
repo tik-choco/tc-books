@@ -177,6 +177,7 @@ export function LedgerView(): JSX.Element {
 
   return (
     <div class="ledger-view">
+      <p class="view-purpose">{t.tourLedger}</p>
       <aside class="ledger-sidebar">
         <div class="ledger-sidebar-head">
           <h2>{t.accounts}</h2>

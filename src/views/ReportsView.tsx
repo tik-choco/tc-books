@@ -137,6 +137,7 @@ export function ReportsView(): JSX.Element {
 
   return (
     <div class="rpt-page">
+      <p class="view-purpose">{t.tourReports}</p>
       <div class="rpt-toolbar">
         <div class="rpt-tab-group">
           {REPORT_TABS.map(({ id, message }) => (
