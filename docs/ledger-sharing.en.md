@@ -4,7 +4,7 @@
 
 When you select “Stop sharing” under “Settings” → “Ledgers”, this device immediately leaves the original shared room and switches to a new ledger ID. Previous participants keep their existing copies on their devices.
 
-Once the first backup is saved in the new room, your personal backup is updated to point to the new ledger ID. Until then, edits you make after stopping sharing are saved on this device. If you restore from your personal backup on a new device during this period, the restore uses the latest backup from the original room. That backup may include edits or deletions made by previous participants after you stopped sharing.
+Once the first backup is saved in the new room, your personal backup is updated to point to the new ledger ID. Until then, edits you make after stopping sharing are saved on this device. If you restore from your personal backup on a new device during this period, the restore uses the latest backup from the original room. That backup may include edits or deletions made by previous participants after you stopped sharing. Until your personal backup is updated, the sharing button shows “Stopping sharing…” and can’t be used. It then shows “Share this ledger”. If personal backup is off, the button changes back as soon as the first backup is saved in the new room.
 
 When ledger backups are enabled, you can stop sharing or delete the ledger once the initial restore finishes or the app confirms that the backup is empty. If data from an older format is being migrated, wait until it has been saved to the ledger’s own backup.
 
