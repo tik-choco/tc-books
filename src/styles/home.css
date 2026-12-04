@@ -242,6 +242,13 @@
   color: var(--text);
 }
 
+.home-amount-label-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
 .home-amount-hint,
 .home-ai-hint {
   margin: 0;

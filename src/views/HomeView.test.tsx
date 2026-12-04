@@ -107,21 +107,23 @@ function errorText(field: Element) {
 }
 
 it.each([
-  ["ja", "金額を1円単位で入力して保存できます。事前設定は不要です。"],
-  ["en", "Enter an amount in whole yen and save. No setup needed."],
-  ["zh-CN", "输入整数日元金额即可保存，无需事先设置。"],
-] as const)("shows the first amount hint in %s and saves a single Journal entry", (locale, message) => {
+  ["ja", "入力例：1200", "金額を1円単位で入力して保存できます。事前設定は不要です。"],
+  ["en", "e.g. 1200", "Enter an amount in whole yen and save. No setup needed."],
+  ["zh-CN", "例如：1200", "输入整数日元金额即可保存，无需事先设置。"],
+] as const)("describes the amount in %s and saves a single Journal entry", (locale, exampleText, message) => {
   const previousLang = document.documentElement.lang;
   try {
     act(() => setLocale(locale));
-    const hint = root.querySelector<HTMLElement>(".home-amount-hint")!;
+    const example = root.querySelector<HTMLElement>(".home-amount-label-row span")!;
+    const hint = root.querySelector<HTMLElement>("p.home-amount-hint")!;
+    expect(example.textContent).toBe(exampleText);
     expect(hint.textContent).toBe(message);
-    expect(amount.getAttribute("aria-describedby")).toBe(hint.id);
+    expect(amount.getAttribute("aria-describedby")).toBe(`${example.id} ${hint.id}`);
 
     enterAmount("1200");
     addEntry();
-    expect(root.querySelector(".home-amount-hint")).toBeNull();
-    expect(amount.hasAttribute("aria-describedby")).toBe(false);
+    expect(root.querySelector("p.home-amount-hint")).toBeNull();
+    expect(amount.getAttribute("aria-describedby")).toBe(example.id);
 
     act(() => render(<JournalView />, root));
     const rows = root.querySelectorAll("tbody tr");
@@ -165,7 +167,8 @@ it.each([
 
     enterAmount("1200");
     expect(amount.hasAttribute("aria-invalid")).toBe(false);
-    expect(amount.getAttribute("aria-describedby")).toBe(root.querySelector(".home-amount-hint")?.id);
+    const hints = [...root.querySelectorAll(".home-amount-hint")].map((hint) => hint.id);
+    expect(amount.getAttribute("aria-describedby")).toBe(hints.join(" "));
     expect(root.querySelector('[role="alert"]')).toBeNull();
   },
 );

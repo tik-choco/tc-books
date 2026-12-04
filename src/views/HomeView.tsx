@@ -116,6 +116,7 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
   const [invalidFields, setInvalidFields] = useState<QuickField[]>([]);
   const focusTarget = useRef<HTMLElement | null>(null);
   const formId = useId();
+  const amountExampleId = `${formId}-amount-example`;
   const amountHintId = entries.length === 0 ? `${formId}-amount-hint` : undefined;
   const aiHintId = canSuggestCategory ? undefined : `${formId}-ai-hint`;
   const [formError, setFormError] = useState<string | null>(null);
@@ -159,7 +160,8 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
   function fieldAttributes(field: QuickField) {
     const invalid = visibleErrors.includes(field);
     const id = `${formId}-${field}`;
-    const descriptions = [field === "amount" ? amountHintId : undefined, invalid ? `${id}-error` : undefined];
+    const descriptions = field === "amount" ? [amountExampleId, amountHintId] : [];
+    if (invalid) descriptions.push(`${id}-error`);
     return {
       id,
       "aria-invalid": invalid || undefined,
@@ -378,7 +380,10 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
           </div>
 
           <div class="home-field">
-            <label class="home-field-label" for={fieldAttributes("amount").id}>{t.amount}</label>
+            <div class="home-amount-label-row">
+              <label class="home-field-label" for={fieldAttributes("amount").id}>{t.amount}</label>
+              <span id={amountExampleId} class="home-amount-hint">{t.amountExample}</span>
+            </div>
             <div class="home-amount-wrap">
               <span class="home-amount-yen">¥</span>
               <input
