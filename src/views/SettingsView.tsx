@@ -373,7 +373,8 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                       </select>
                       <span>{copy.createdAt.replace("{date}", formatBookDate(book.createdAt, appLocale))}</span>
                     </div>
-                    <LedgerSharing key={book.roomId} book={book} locale={appLocale} vault={scopeManager.get(book.roomId)} canRemove={ledgers.canRemove(book.roomId)} />
+                    <LedgerSharing key={book.roomId} book={book} locale={appLocale} vault={scopeManager.get(book.roomId)}
+                      canRemove={ledgers.canRemove(book.roomId)} stopping={ledgers.isStoppingSharing(book.roomId)} />
                   </div>
                 ))}
                 {books.length === 0 ? <p class="settings-empty">{copy.noBooks}</p> : null}

@@ -1025,6 +1025,7 @@ export function setBookSharing(id: string, shared: boolean, inherited?: ScopeSet
         const next = scopeInfo(meta, replacement.roomId);
         advanceHandoff(next);
         next.joined = false;
+        next.pendingPersonalRotationFrom = book.roomId;
         const effective = inherited ?? old.config ?? old.setting;
         if (effective) next.setting = { mode: effective.mode, room: effective.room };
         next.deletion = old.deletion;

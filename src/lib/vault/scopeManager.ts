@@ -10,7 +10,7 @@ import { createScopeVaultAdapter } from "./ledger";
 import { readCheckpointActivity, trackLedgerCheckpoints } from "./ledgerCheckpoint";
 
 import { INDEX_VAULT_SCHEMA, reconcileDuplicateBooks } from "./indexAdapter";
-import { checkpointOf, INDEX_META_KEY, newerConfig, readIndexMetadata, revokedBookRooms, sameSetting, updateScopeInfo, type LedgerCheckpoint, type ScopeSetting } from "./indexMetadata";
+import { checkpointOf, INDEX_META_KEY, newerConfig, readIndexMetadata, revokedBookRooms, sameSetting, updateScopeInfo, writeIndexMetadata, type LedgerCheckpoint, type ScopeSetting } from "./indexMetadata";
 import { parseIndex, rotationTargets } from "./indexRecords";
 type Options = Pick<ScopeVaultManagerOptions, "nodeId" | "transportFor" | "storage">;
 
@@ -23,12 +23,21 @@ export function createLedgerVaults({ nodeId, transportFor, storage }: Options) {
   const manager = createScopeVaultManager<VaultState>({ app: VAULT_APP, nodeId, transportFor, storage });
   type Entry = ReturnType<typeof trackLedgerCheckpoints> & { bookId: string; initialHint?: ScopeSetting; stateKey?: string; canRemove?: boolean; retired?: boolean; detach?: () => void };
   const entries = new Map<string, Entry>();
-  const cleanup = new Set<() => void>();
+  const retiring = new Map<string, { previous: ScopeVaultView; settings: ReturnType<typeof loadSettings> }>();
   const readinessListeners = new Set<() => void>();
   const canRemove = (roomId: string) => {
     const info = readIndexMetadata().scopes.find(s => s.roomId === roomId);
     return entries.get(roomId)?.canRemove === true && !info?.pendingMigration && !info?.needsRestore;
   };
+  const personalBackupEnabled = (settings = loadSettings(storage)) =>
+    Boolean(settings.code && settings.mode !== "off" && loadAppState(VAULT_APP, storage).enabled);
+
+  function isStoppingSharing(roomId: string) {
+    const meta = readIndexMetadata();
+    const info = meta.scopes.find(scope => scope.roomId === roomId);
+    return Boolean(info?.pendingPersonalRotationFrom && personalBackupEnabled() ||
+      (info?.config ?? info?.setting)?.mode !== "off" && meta.pendingRotations?.some(r => r.newRoomId === roomId));
+  }
 
   // mistvault resolves defaultConfig only when opening a scope without a stored config.
   // A later invite can replace that local default without authoring a peer revision.
@@ -181,45 +190,72 @@ export function createLedgerVaults({ nodeId, transportFor, storage }: Options) {
     } finally { client.dispose(); }
   }
 
-  function retireOldHead(roomId: string, previous: ScopeVaultView) {
-    const settings = loadSettings(storage);
-    if (!settings.code || settings.mode === "off") return;
-    let checking: string | null = null;
+  function watchPersonalRotations() {
+    let checking = "";
+    let stopped = false;
     async function check() {
-      const state = loadAppState(VAULT_APP, storage);
-      if (!state.lastHash || state.lastHash === checking || !readIndexMetadata().rotations.some(r => r.oldRoomId === roomId)) return;
-      checking = state.lastHash;
-      const latest = await readPersonalHead(settings);
-      if (!latest || latest.hash !== state.lastHash) return;
-      const target = rotationTargets(latest.index.rotations).get(roomId);
-      if (!target || !latest.index.records.some(r => r.kind === "book" && (r.value as Book).roomId === target && checkpointOf(r)) ||
-        latest.index.records.some(r => r.kind === "book" && (r.value as Book).roomId === roomId)) return;
-      if (!cleanup.has(off)) return;
-      off();
-      cleanup.delete(off);
-      await deleteOldHead(roomId, previous);
+      const settings = loadSettings(storage);
+      const { lastHash } = loadAppState(VAULT_APP, storage);
+      const key = `${settings.rev}:${lastHash}`;
+      if (!lastHash || key === checking || !personalBackupEnabled(settings)) return;
+      const meta = readIndexMetadata();
+      if (!meta.rotations.some(r => retiring.has(r.oldRoomId) ||
+        meta.scopes.some(s => s.pendingPersonalRotationFrom === r.oldRoomId))) return;
+      checking = key;
+      try {
+        const latest = await readPersonalHead(settings);
+        if (stopped || latest?.hash !== lastHash || loadSettings(storage).rev !== settings.rev ||
+          !personalBackupEnabled(settings) || loadAppState(VAULT_APP, storage).lastHash !== lastHash) return;
+        const targets = rotationTargets(latest.index.rotations);
+        const records = new Map(latest.index.records.filter(r => r.kind === "book").map(r => [(r.value as Book).roomId, r]));
+        const published = (oldRoomId: string) => {
+          const target = targets.get(oldRoomId);
+          const record = target && records.get(target);
+          return record && checkpointOf(record) && !records.has(oldRoomId) ? target : undefined;
+        };
+        const current = readIndexMetadata();
+        const confirmed = current.scopes.filter(s => s.pendingPersonalRotationFrom && published(s.pendingPersonalRotationFrom) === s.roomId);
+        if (confirmed.length) {
+          for (const scope of confirmed) delete scope.pendingPersonalRotationFrom;
+          writeIndexMetadata(current);
+          window.dispatchEvent(new Event(INDEX_META_KEY));
+        }
+        for (const [roomId, { previous, settings: source }] of retiring) {
+          if (source.code !== settings.code || !sameSetting(source, settings) || !published(roomId)) continue;
+          retiring.delete(roomId);
+          void deleteOldHead(roomId, previous).catch(() => {});
+        }
+      } catch {
+        if (checking === key) checking = "";
+      }
     }
-    const off = subscribeSettings(() => { void check().catch(() => {}); }, storage, window, VAULT_APP);
-    cleanup.add(off);
+    const run = () => { void check().catch(() => {}); };
+    const off = subscribeSettings(run, storage, window, VAULT_APP);
+    run();
+    return () => { stopped = true; off(); };
   }
 
   return {
     manager,
     canRemove,
+    isStoppingSharing,
     async readPreviousIndex() { return (await readPersonalHead())?.index ?? null; },
     readCheckpoint(roomId: string, pointer: LedgerCheckpoint) { return readCheckpointActivity(roomId, pointer, transportFor); },
     subscribe(cb: () => void) {
       const off = manager.subscribe(cb);
+      const offSettings = subscribeSettings(cb, storage, window, VAULT_APP);
       readinessListeners.add(cb);
       window.addEventListener(INDEX_META_KEY, cb);
-      return () => { off(); readinessListeners.delete(cb); window.removeEventListener(INDEX_META_KEY, cb); };
+      return () => { off(); offSettings(); readinessListeners.delete(cb); window.removeEventListener(INDEX_META_KEY, cb); };
     },
     start() {
       void reconcileDuplicateBooks().catch(error => console.warn("tc-books: could not consolidate duplicate ledgers", error));
       const unsubscribe = subscribeBooks(sync);
       sync();
+      const offPersonalRotations = watchPersonalRotations();
       return () => {
         unsubscribe();
+        offPersonalRotations();
         for (const [roomId, entry] of entries) {
           // Release discovery immediately on close. A connected writer can still finish its final save.
           const status = manager.get(roomId)?.getView().status;
@@ -227,8 +263,7 @@ export function createLedgerVaults({ nodeId, transportFor, storage }: Options) {
           entry.detach?.();
         }
         entries.clear();
-        for (const off of cleanup) off();
-        cleanup.clear();
+        retiring.clear();
         manager.sync([]);
       };
     },
@@ -244,7 +279,10 @@ export function createLedgerVaults({ nodeId, transportFor, storage }: Options) {
       const replacement = loadBooks().find(b => b.id === book.id)!;
       const vault = manager.get(replacement.roomId);
       if (vault) {
-        if (owned && previous.lastSeq) retireOldHead(book.roomId, previous);
+        const settings = loadSettings(storage);
+        if (owned && previous.lastSeq && settings.code && settings.mode !== "off") {
+          retiring.set(book.roomId, { previous, settings });
+        }
         void vault.saveNow();
       }
       return true;

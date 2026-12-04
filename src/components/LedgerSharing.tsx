@@ -12,7 +12,9 @@ import type { ScopeVault } from "@tik-choco/mistvault";
 import { getLedgerVaults } from "../lib/vault";
 import { revokedBookRooms } from "../lib/vault/indexMetadata";
 
-export function LedgerSharing({ book, locale, vault, canRemove }: { book: Book; locale: LlmSettingsLocale; vault?: ScopeVault; canRemove: boolean }) {
+export function LedgerSharing({ book, locale, vault, canRemove, stopping }: {
+  book: Book; locale: LlmSettingsLocale; vault?: ScopeVault; canRemove: boolean; stopping: boolean;
+}) {
   const t = LEDGER_MESSAGES[locale];
   const [status, setStatus] = useState(() => ledgerSyncStatus(book.roomId));
   const [notice, setNotice] = useState<"copied" | "copyFailed" | "saveFailed" | null>(null);
@@ -45,9 +47,10 @@ export function LedgerSharing({ book, locale, vault, canRemove }: { book: Book; 
   return (
     <div class="settings-ledger-share">
       <div class="settings-ledger-actions">
-        <button type="button" class="settings-btn settings-btn-ghost" disabled={book.shared && !canRemove}
+        <button type="button" class="settings-btn settings-btn-ghost" disabled={stopping || (book.shared && !canRemove)}
+          aria-busy={stopping || undefined}
           aria-describedby={book.shared && !canRemove ? `restore-${book.id}` : undefined} onClick={toggleSharing}>
-          <Share2 size={15} /> {book.shared ? t.stop : t.share}
+          <Share2 size={15} /> {stopping ? t.stopping : book.shared ? t.stop : t.share}
         </button>
         <span class="settings-field-hint" role="status">
           {t[status.phase]} · {t.peers.replace("{count}", String(status.peers.length))}

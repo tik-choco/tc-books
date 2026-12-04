@@ -67,6 +67,8 @@ export function newerHint(a: ScopeHint, b?: ScopeHint) {
 export interface ScopeInfo {
   roomId: string;
   config?: ScopeConfig;
+  // Cleared when the personal backup refers to this ledger's checkpoint.
+  pendingPersonalRotationFrom?: string;
   // Locally materialized defaults can follow a subsequently linked v1 personal vault.
   fromDefault?: boolean;
   joined?: boolean;

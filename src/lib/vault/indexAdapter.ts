@@ -241,7 +241,8 @@ export function createIndexVaultAdapter(publishScopes: (bookIds: ReadonlySet<str
     const revisions = readMetadata().records;
     const edits = new Map<string, number>();
     for (const r of revisions) if (r.bookId && !r.deleted) edits.set(r.bookId, Math.max(edits.get(r.bookId) ?? 0, r.updatedAt));
-    return canonical([loadBooks(), meta, revisions.filter(r => !r.bookId), [...edits].sort(),
+    const scopes = meta.scopes.map(({ pendingPersonalRotationFrom: _, ...scope }) => scope);
+    return canonical([loadBooks(), { ...meta, scopes }, revisions.filter(r => !r.bookId), [...edits].sort(),
       meta.scopes.some(s => s.pendingMigration) ? revisions : []]);
   }
 
