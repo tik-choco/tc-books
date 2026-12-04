@@ -99,6 +99,53 @@ function addEntry() {
   act(() => submit.click());
 }
 
+it("restores the last saved category and method for each entry type", () => {
+  const chips = () => root.querySelectorAll<HTMLButtonElement>(".home-chip");
+  const method = () => root.querySelector<HTMLSelectElement>("select")!;
+  const chooseKind = (index: number) =>
+    act(() => root.querySelectorAll<HTMLButtonElement>(".home-kind-toggle button")[index].click());
+  const saveWith = (methodId: string) => {
+    act(() => chips()[1].click());
+    act(() => {
+      method().value = methodId;
+      method().dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const category = chips()[1].textContent;
+    enterAmount("1200");
+    addEntry();
+    return category;
+  };
+  const expectSelection = (category: string | null, methodId: string) => {
+    expect(root.querySelector(".home-chip-active")?.textContent).toBe(category);
+    expect(method().value).toBe(methodId);
+  };
+  const remount = () => {
+    act(() => render(null, root));
+    act(() => render(<HomeView />, root));
+  };
+
+  const expenseCategories = quickExpenseCategories();
+  const methods = paymentMethods();
+  const expenseCategory = saveWith("emoney");
+  chooseKind(1);
+  const incomeCategory = saveWith("bank");
+  expect(loadEntries()).toHaveLength(2);
+
+  remount();
+  expectSelection(expenseCategory, "emoney");
+  chooseKind(1);
+  expectSelection(incomeCategory, "bank");
+  chooseKind(0);
+  expectSelection(expenseCategory, "emoney");
+
+  vi.mocked(quickExpenseCategories).mockReturnValue(expenseCategories.filter((_, index) => index !== 1));
+  vi.mocked(paymentMethods).mockReturnValue(methods.filter(({ id }) => id !== "emoney"));
+  remount();
+  expectSelection(chips()[0].textContent, "cash");
+  chooseKind(1);
+  expectSelection(incomeCategory, "bank");
+});
+
 function errorText(field: Element) {
   expect(field.getAttribute("aria-invalid")).toBe("true");
   const descriptions = field.getAttribute("aria-describedby")?.split(" ") ?? [];

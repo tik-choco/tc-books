@@ -79,6 +79,22 @@ function describeEntry(entry: JournalEntry): EntryGist {
   return { label: "仕訳", amount: entryDebitTotal(entry), tone: "neutral" };
 }
 
+type QuickKind = QuickEntryInput["kind"];
+type QuickSelection = { categoryId: string; methodId: string };
+
+function quickSelectionKey(kind: QuickKind) {
+  return `tc-books:quick-entry-v1:${kind}`;
+}
+
+function loadQuickSelection(kind: QuickKind): QuickSelection {
+  try {
+    const saved = JSON.parse(localStorage.getItem(quickSelectionKey(kind)) ?? "null");
+    return { categoryId: saved?.categoryId ?? "", methodId: saved?.methodId ?? "" };
+  } catch {
+    return { categoryId: "", methodId: "" };
+  }
+}
+
 export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
   focusExpense?: boolean;
   onExpenseFocused?: () => void;
@@ -104,9 +120,8 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
   const recentEntries = monthEntries.slice(0, 10);
 
   // --- クイック入力フォーム ---
-  const [kind, setKind] = useState<"expense" | "income">("expense");
-  const [categoryId, setCategoryId] = useState<string>("");
-  const [methodId, setMethodId] = useState<string>("");
+  const [kind, setKind] = useState<QuickKind>("expense");
+  const [{ categoryId, methodId }, setSelection] = useState(() => loadQuickSelection("expense"));
   const [amount, setAmount] = useState<string>("");
   const [date, setDate] = useState<string>(() => todayYmd());
   const [memo, setMemo] = useState<string>("");
@@ -183,9 +198,9 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
     );
   }
 
-  function selectKind(next: "expense" | "income") {
+  function selectKind(next: QuickKind) {
     setKind(next);
-    setCategoryId("");
+    if (next !== kind) setSelection(loadQuickSelection(next));
   }
 
   useEffect(() => {
@@ -225,13 +240,15 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
       setFormError(null);
       // カテゴリが推定できなくても、読み取れた項目（支払い方法・金額・日付・摘要）は
       // 反映して、カテゴリだけ手動選択を促す。
-      if (categoryAccount) {
-        setKind(categoryAccount.type === "expense" ? "expense" : "income");
-        setCategoryId(categoryAccount.id);
-      } else {
-        setAiError({ key: "suggestCategoryMissing" });
-      }
-      if (methodAccount) setMethodId(methodAccount.id);
+      const nextKind = categoryAccount
+        ? (categoryAccount.type === "expense" ? "expense" : "income")
+        : kind;
+      selectKind(nextKind);
+      if (!categoryAccount) setAiError({ key: "suggestCategoryMissing" });
+      setSelection((current) => ({
+        categoryId: categoryAccount?.id ?? current.categoryId,
+        methodId: methodAccount?.id ?? current.methodId,
+      }));
       if (suggestion.amount !== null) setAmount(String(suggestion.amount));
       if (suggestion.date !== null) setDate(suggestion.date);
       if (suggestion.description !== null) setMemo(suggestion.description);
@@ -273,6 +290,13 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
     if (!appendEntry(bookId, entry)) {
       setFormError(t.quickEntryFailed);
       return;
+    }
+    const selection = { categoryId: effectiveCategoryId, methodId: effectiveMethodId };
+    setSelection(selection);
+    try {
+      localStorage.setItem(quickSelectionKey(kind), JSON.stringify(selection));
+    } catch {
+      // The entry is already saved even if the preference cannot be stored.
     }
     setSavedEntry({ id: entry.id, bookId, month: entry.date.slice(0, 7) });
     setEntries(loadEntries());
@@ -417,7 +441,7 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
                   type="button"
                   key={c.id}
                   class={`home-chip${c.id === effectiveCategoryId ? " home-chip-active" : ""}`}
-                  onClick={() => setCategoryId(c.id)}
+                  onClick={() => setSelection((current) => ({ ...current, categoryId: c.id }))}
                 >
                   {quickAccountName(c)}
                 </button>
@@ -434,7 +458,7 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
               <select
                 {...fieldAttributes("method")}
                 value={effectiveMethodId}
-                onChange={(e) => setMethodId(e.currentTarget.value)}
+                onChange={(e) => setSelection({ categoryId, methodId: e.currentTarget.value })}
               >
                 {methods.map((m) => (
                   <option value={m.id} key={m.id}>
