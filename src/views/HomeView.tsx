@@ -17,7 +17,7 @@ import {
   TrendingUp,
 } from "lucide-preact";
 import type { Account, JournalEntry } from "../types";
-import { loadEntries, subscribeBooks, upsertEntry } from "../lib/store";
+import { appendEntry, getActiveBookId, loadEntries, subscribeBooks } from "../lib/store";
 import {
   accountById,
   paymentMethods,
@@ -76,9 +76,10 @@ function describeEntry(entry: JournalEntry): EntryGist {
   return { label: "仕訳", amount: entryDebitTotal(entry), tone: "neutral" };
 }
 
-export function HomeView({ focusExpense, onExpenseFocused }: {
+export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
   focusExpense?: boolean;
   onExpenseFocused?: () => void;
+  onViewEntry?: (entryId: string) => void;
 }): JSX.Element {
   const locale = useLocale();
   const t = messages[locale];
@@ -101,6 +102,8 @@ export function HomeView({ focusExpense, onExpenseFocused }: {
   const [amount, setAmount] = useState<string>("");
   const [date, setDate] = useState<string>(() => todayYmd());
   const [memo, setMemo] = useState<string>("");
+  const [savedEntry, setSavedEntry] = useState<{ id: string; bookId: string } | null>(null);
+  const confirmedEntry = savedEntry?.bookId === getActiveBookId() ? savedEntry : null;
   const [invalidFields, setInvalidFields] = useState<QuickField[]>([]);
   const focusTarget = useRef<HTMLElement | null>(null);
   const formId = useId();
@@ -229,6 +232,7 @@ export function HomeView({ focusExpense, onExpenseFocused }: {
 
   function handleSubmit(e: JSX.TargetedEvent<HTMLFormElement>) {
     e.preventDefault();
+    setSavedEntry(null);
     setFormError(null);
     const fields: QuickField[] = ["amount", "category", "method", "date"];
     const errorsByField = fields.filter((field) => fieldErrors[field]);
@@ -253,7 +257,12 @@ export function HomeView({ focusExpense, onExpenseFocused }: {
       setFormError(errors.join(" / "));
       return;
     }
-    upsertEntry(entry);
+    const bookId = getActiveBookId();
+    if (!appendEntry(bookId, entry)) {
+      setFormError(t.quickEntryFailed);
+      return;
+    }
+    setSavedEntry({ id: entry.id, bookId });
     setEntries(loadEntries());
     setAmount("");
     setMemo("");
@@ -458,6 +467,14 @@ export function HomeView({ focusExpense, onExpenseFocused }: {
             {t.add}
           </button>
         </form>
+        <div class="home-save-status" role="status">
+          {confirmedEntry && <span key={confirmedEntry.id}>{t.quickEntrySaved}</span>}
+        </div>
+        {confirmedEntry && onViewEntry && (
+          <button type="button" class="btn home-view-entry" onClick={() => onViewEntry(confirmedEntry.id)}>
+            {t.viewInJournal}
+          </button>
+        )}
       </section>
 
       {monthEntries.length === 0 ? (

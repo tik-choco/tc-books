@@ -89,10 +89,10 @@ it.each([
 });
 
 it.each([
-  ["ja", "最初の支出を記録する"],
-  ["en", "Record your first expense"],
-  ["zh-CN", "记录第一笔支出"],
-] as const)("starts a manual expense from the welcome dialog in %s", (locale, action) => {
+  ["ja", "最初の支出を記録する", "取引を保存しました。", "仕訳帳で見る"],
+  ["en", "Record your first expense", "Transaction saved.", "View in Journal"],
+  ["zh-CN", "记录第一笔支出", "交易已保存。", "在日记账中查看"],
+] as const)("starts a manual expense from the welcome dialog in %s", (locale, action, saved, view) => {
   const root = document.createElement("div");
   const previousLang = document.documentElement.lang;
   const previousUrl = window.location.href;
@@ -118,8 +118,32 @@ it.each([
       amount.dispatchEvent(new Event("input", { bubbles: true }));
     });
     act(() => amount.form!.requestSubmit());
-    act(() => root.querySelector<HTMLButtonElement>("#app-tab-journal")!.click());
-    expect(root.textContent).toContain("1,234");
+    const status = root.querySelector('[role="status"]')!;
+    const viewEntry = () => Array.from(root.querySelectorAll("button")).find((button) => button.textContent?.trim() === view);
+    expect(status.textContent).toBe(saved);
+    expect(viewEntry()).toBeDefined();
+
+    act(() => amount.form!.requestSubmit());
+    expect(status.textContent).toBe("");
+    expect(viewEntry()).toBeUndefined();
+
+    act(() => {
+      root.querySelector<HTMLButtonElement>(".home-kind-btn:last-child")!.click();
+      const date = root.querySelector<HTMLInputElement>('input[type="date"]')!;
+      date.value = "2020-01-15";
+      date.dispatchEvent(new Event("input", { bubbles: true }));
+      amount.value = "4321";
+      amount.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => amount.form!.requestSubmit());
+    expect(status.textContent).toBe(saved);
+    act(() => viewEntry()!.click());
+    const rows = root.querySelectorAll(".jv-table tbody tr");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("1,234");
+    expect(rows[1].textContent).toContain("2020-01-15");
+    expect(rows[1].textContent).toContain("4,321");
+    expect(document.activeElement).toBe(rows[1]);
   } finally {
     act(() => render(null, root));
     root.remove();

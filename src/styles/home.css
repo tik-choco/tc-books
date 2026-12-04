@@ -440,6 +440,11 @@
   box-shadow: var(--shadow-1);
 }
 
+.home-save-status:not(:empty),
+.home-view-entry {
+  margin-top: var(--space-3);
+}
+
 /* --- 空状態 ---------------------------------------------------------------- */
 
 .home-empty-card {

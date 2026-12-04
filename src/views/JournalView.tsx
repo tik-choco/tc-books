@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { NotebookPen, Pencil, Plus, Search, Trash2 } from "lucide-preact";
 import type { EntrySource, JournalEntry } from "../types";
@@ -21,7 +21,13 @@ const SOURCE_LABEL: Record<EntrySource, keyof typeof messages.ja> = {
 
 type EditorState = { mode: "new" } | { mode: "edit"; entry: JournalEntry };
 
-export function JournalView(): JSX.Element {
+export function JournalView({ focusEntryId }: { focusEntryId?: string }): JSX.Element {
+  const entryRow = useRef<HTMLTableRowElement>(null);
+  useEffect(() => {
+    const row = entryRow.current;
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView?.({ block: "center", inline: "start" });
+  }, [focusEntryId]);
   const locale = useLocale();
   const t = messages[locale];
   const monthFormat = useMemo(
@@ -143,8 +149,9 @@ export function JournalView(): JSX.Element {
                 {filtered.map((entry) => {
                   const debitLines = entry.lines.filter((line) => line.debit > 0);
                   const creditLines = entry.lines.filter((line) => line.credit > 0);
+                  const isTarget = entry.id === focusEntryId;
                   return (
-                    <tr key={entry.id}>
+                    <tr key={entry.id} ref={isTarget ? entryRow : undefined} tabIndex={isTarget ? -1 : undefined}>
                       <td class="jv-date">{entry.date}</td>
                       <td class="jv-desc-cell">
                         <div class="jv-desc">{entry.description || t.noDescription}</div>

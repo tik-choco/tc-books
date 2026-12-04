@@ -52,6 +52,7 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
   const { theme, toggleTheme } = useTheme();
   const [pendingVaultCode, setPendingVaultCode] = useState(initialVaultCode);
   const [tab, setTab] = useState<MainTab>(() => initialVaultCode ? "settings" : readHash().tab ?? "home");
+  const [journalEntryId, setJournalEntryId] = useState<string>();
   const dir = useEnterDirection(TAB_ORDER, tab);
   const mainRef = useRef<HTMLElement>(null);
   const ledgerVaults = getLedgerVaults();
@@ -70,6 +71,7 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
 
   useEffect(() => {
     function followHash(initial = false) {
+      setJournalEntryId(undefined);
       const code = consumeDeviceLink();
       const { tab, book, vaultSetting } = readHash();
       const messages = LEDGER_MESSAGES[getLocale()];
@@ -88,7 +90,8 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
     return onHashChange(() => followHash());
   }, [initialVaultCode, ledgerVaults]);
 
-  function selectTab(next: MainTab) {
+  function selectTab(next: MainTab, entryId?: string) {
+    setJournalEntryId(entryId);
     setInviteError(false);
     setTab(next);
     writeHash(next);
@@ -159,8 +162,8 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
         {inviteError && <p role="alert">{LEDGER_MESSAGES[locale].revoked}</p>}
         {/* key={tab} remounts the wrapper on every switch, restarting the enter animation */}
         <div key={tab} class={paneEnterClass(dir)} style={{ height: "100%" }}>
-          {tab === "home" && <HomeView focusExpense={focusExpense} onExpenseFocused={clearExpenseFocus} />}
-          {tab === "journal" && <JournalView />}
+          {tab === "home" && <HomeView focusExpense={focusExpense} onExpenseFocused={clearExpenseFocus} onViewEntry={(id) => selectTab("journal", id)} />}
+          {tab === "journal" && <JournalView focusEntryId={journalEntryId} />}
           {tab === "ledger" && <LedgerView />}
           {tab === "reports" && <ReportsView />}
           {tab === "receipts" && <ReceiptsView />}
