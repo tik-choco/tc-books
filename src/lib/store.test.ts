@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JournalEntry } from "../types";
 import {
   createBook,
@@ -32,6 +32,54 @@ function baseEntry(overrides: Partial<JournalEntry> = {}): JournalEntry {
 
 beforeEach(() => {
   localStorage.clear();
+});
+
+describe("persistent browser storage", () => {
+  it("requests persistence once after a transaction is saved", async () => {
+    vi.resetModules();
+    const store = await import("./store");
+    const persisted = vi.fn().mockResolvedValue(false);
+    let entriesAtRequest: JournalEntry[] = [];
+    const persist = vi.fn(async () => {
+      entriesAtRequest = store.loadEntries();
+      persisted.mockResolvedValue(true);
+      return true;
+    });
+    vi.stubGlobal("navigator", { storage: { persisted, persist } });
+    try {
+      const bookId = store.getActiveBookId();
+      expect(persisted).not.toHaveBeenCalled();
+      expect(store.appendEntry(bookId, baseEntry())).toBe(true);
+      store.upsertEntry(baseEntry({ id: "e2" }));
+      await Promise.resolve();
+      expect(persisted).toHaveBeenCalledTimes(1);
+      expect(persist).toHaveBeenCalledTimes(1);
+      expect(entriesAtRequest).toContainEqual(baseEntry());
+
+      store.upsertEntry(baseEntry({ id: "e3" }));
+      vi.resetModules();
+      const reloadedStore = await import("./store");
+      reloadedStore.upsertEntry(baseEntry({ id: "e4" }));
+      await Promise.resolve();
+      expect(persisted).toHaveBeenCalledTimes(2);
+      expect(persist).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("saves a transaction when the storage API is missing", async () => {
+    vi.resetModules();
+    const store = await import("./store");
+    vi.stubGlobal("navigator", {});
+    try {
+      const entry = baseEntry();
+      store.upsertEntry(entry);
+      expect(store.loadEntries()).toEqual([entry]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("legacy migration", () => {

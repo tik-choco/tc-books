@@ -617,6 +617,22 @@ export function loadEntries(bookId = getActiveBookId()): JournalEntry[] {
   return sortEntries(readEntriesRaw(bookId));
 }
 
+let requestedPersistentStorage = false;
+
+async function requestPersistentStorage(): Promise<void> {
+  if (requestedPersistentStorage) return;
+  requestedPersistentStorage = true;
+
+  try {
+    const storage = globalThis.navigator?.storage;
+    if (storage?.persist && !(await storage.persisted?.())) {
+      await storage.persist();
+    }
+  } catch {
+    // A browser storage permission failure must not affect the saved entry.
+  }
+}
+
 export function upsertEntry(entry: JournalEntry): void {
   const bookId = getActiveBookId();
   const existing = readEntriesRaw(bookId);
@@ -626,13 +642,15 @@ export function upsertEntry(entry: JournalEntry): void {
   } else {
     existing.push(entry);
   }
-  persistEntries(bookId, existing);
+  if (persistEntries(bookId, existing)) void requestPersistentStorage();
 }
 
 export function appendEntry(bookId: string, entry: JournalEntry): boolean {
   const existing = readEntriesRaw(bookId);
   if (existing.some(item => item.id === entry.id)) return false;
-  return persistEntries(bookId, [...existing, entry]);
+  const saved = persistEntries(bookId, [...existing, entry]);
+  if (saved) void requestPersistentStorage();
+  return saved;
 }
 
 export function deleteEntry(id: string): void {
