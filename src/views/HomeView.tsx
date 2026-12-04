@@ -43,9 +43,9 @@ function shiftMonth(month: string, delta: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
-function formatMonthLabel(month: string): string {
-  const [y, m] = month.split("-");
-  return `${y}年${Number(m)}月`;
+function formatMonthLabel(month: string, locale: string): string {
+  return new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", timeZone: "UTC" })
+    .format(new Date(`${month}-01T00:00:00Z`));
 }
 
 function formatDay(date: string): string {
@@ -254,7 +254,7 @@ export function HomeView(): JSX.Element {
           type="button"
           class="home-month-btn"
           onClick={() => setMonth((m) => shiftMonth(m, -1))}
-          aria-label="前の月"
+          aria-label={t.previousMonth}
         >
           <ChevronLeft size={18} />
         </button>
@@ -262,15 +262,15 @@ export function HomeView(): JSX.Element {
           type="button"
           class="home-month-label"
           onClick={() => setMonth(todayYmd().slice(0, 7))}
-          title="今月に戻る"
+          title={t.backToThisMonth}
         >
-          {formatMonthLabel(month)}
+          {formatMonthLabel(month, locale)}
         </button>
         <button
           type="button"
           class="home-month-btn"
           onClick={() => setMonth((m) => shiftMonth(m, 1))}
-          aria-label="次の月"
+          aria-label={t.nextMonth}
         >
           <ChevronRight size={18} />
         </button>
@@ -282,7 +282,7 @@ export function HomeView(): JSX.Element {
             <TrendingUp size={18} />
           </div>
           <div class="home-summary-body">
-            <span class="home-summary-label">収入</span>
+            <span class="home-summary-label">{t.income}</span>
             <span class="home-summary-value num">¥{summary.income.toLocaleString()}</span>
           </div>
         </div>
@@ -291,7 +291,7 @@ export function HomeView(): JSX.Element {
             <TrendingDown size={18} />
           </div>
           <div class="home-summary-body">
-            <span class="home-summary-label">支出</span>
+            <span class="home-summary-label">{t.expense}</span>
             <span class="home-summary-value num">¥{summary.expense.toLocaleString()}</span>
           </div>
         </div>
@@ -300,7 +300,7 @@ export function HomeView(): JSX.Element {
             <Scale size={18} />
           </div>
           <div class="home-summary-body">
-            <span class="home-summary-label">収支</span>
+            <span class="home-summary-label">{t.monthNet}</span>
             <span
               class={`home-summary-value num ${summary.net >= 0 ? "home-net-positive" : "home-net-negative"}`}
             >
@@ -449,10 +449,7 @@ export function HomeView(): JSX.Element {
             <div class="home-empty-icon">
               <PackageOpen size={28} />
             </div>
-            <p class="home-empty-title">{t.emptyMonth.replace("{month}", locale === "ja"
-                ? formatMonthLabel(month)
-                : new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", timeZone: "UTC" })
-                    .format(new Date(`${month}-01T00:00:00Z`)))}</p>
+            <p class="home-empty-title">{t.emptyMonth.replace("{month}", formatMonthLabel(month, locale))}</p>
             <p class="home-empty-desc">
               {t.emptyMonthHint}
             </p>

@@ -128,6 +128,10 @@ const ja = {
   other: "その他",
   netCashflow: "収支",
   monthlyCashflowChart: "月別収支グラフ",
+  monthNet: "収支",
+  previousMonth: "前の月",
+  nextMonth: "次の月",
+  backToThisMonth: "今月に戻る",
 };
 
 const en = {
@@ -258,6 +262,10 @@ const en = {
   other: "Other",
   netCashflow: "Net cash flow",
   monthlyCashflowChart: "Monthly cash flow chart",
+  monthNet: "Net",
+  previousMonth: "Previous month",
+  nextMonth: "Next month",
+  backToThisMonth: "Back to this month",
 };
 
 const zhCN = {
@@ -388,6 +396,10 @@ const zhCN = {
   other: "其他",
   netCashflow: "净现金流",
   monthlyCashflowChart: "月度现金流图",
+  monthNet: "结余",
+  previousMonth: "上个月",
+  nextMonth: "下个月",
+  backToThisMonth: "回到本月",
 };
 
 export const messages: Record<Locale, Record<keyof typeof ja, string>> = { ja, en, "zh-CN": zhCN };

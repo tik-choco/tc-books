@@ -228,3 +228,59 @@ it.each([
     document.documentElement.lang = previousLang;
   }
 });
+
+it.each([
+  {
+    locale: "en",
+    month: "December 2026",
+    previous: "November 2026",
+    labels: ["Income", "Expense", "Net"],
+    navigation: ["Previous month", "Next month"],
+    back: "Back to this month",
+    empty: "No transactions for December 2026 yet",
+  },
+  {
+    locale: "zh-CN",
+    month: "2026年12月",
+    previous: "2026年11月",
+    labels: ["收入", "支出", "结余"],
+    navigation: ["上个月", "下个月"],
+    back: "回到本月",
+    empty: "2026年12月",
+  },
+  {
+    locale: "ja",
+    month: "2026年12月",
+    previous: "2026年11月",
+    labels: ["収入", "支出", "収支"],
+    navigation: ["前の月", "次の月"],
+    back: "今月に戻る",
+    empty: "2026年12月の記録はまだありません",
+  },
+])("shows the month navigator and summary labels in $locale", ({
+  locale, month, previous, labels, navigation, back, empty,
+}) => {
+  const previousLang = document.documentElement.lang;
+  act(() => render(null, root));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date(2026, 11, 15, 12));
+    act(() => setLocale(locale));
+    act(() => render(<HomeView />, root));
+
+    const label = root.querySelector(".home-month-label")!;
+    expect(label.textContent?.trim()).toBe(month);
+    expect(label.getAttribute("title")).toBe(back);
+    expect([...root.querySelectorAll(".home-month-btn")].map((b) => b.getAttribute("aria-label")))
+      .toEqual(navigation);
+    expect([...root.querySelectorAll(".home-summary-label")].map((l) => l.textContent))
+      .toEqual(labels);
+    expect(root.querySelector(".home-empty-title")?.textContent).toContain(empty);
+
+    act(() => root.querySelector<HTMLButtonElement>(".home-month-btn")!.click());
+    expect(label.textContent?.trim()).toBe(previous);
+  } finally {
+    vi.useRealTimers();
+    document.documentElement.lang = previousLang;
+  }
+});
