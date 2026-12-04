@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { App } from "./app";
 import { setLocale } from "./lib/locale";
 import { markOnboardingDone } from "./lib/onboarding";
+import { createBook, DEFAULT_BOOK_ID, renameBook } from "./lib/store";
 
 vi.mock("@tik-choco/mistai/preact", async (importOriginal) => ({
   ...await importOriginal<typeof import("@tik-choco/mistai/preact")>(),
@@ -20,13 +21,28 @@ it("updates all main navigation labels when the display language changes", () =>
     setLocale("ja");
     act(() => render(<App />, root));
     const labels = () => Array.from(root.querySelectorAll("nav button"), (button) => button.textContent);
+    const bookLabel = () => root.querySelector(".book-switcher-label")?.textContent;
     expect(labels()).toEqual(["家計簿", "仕訳帳", "元帳", "レポート", "領収書", "設定"]);
+    expect(bookLabel()).toBe("家計");
 
     act(() => setLocale("en"));
     expect(labels()).toEqual(["Household Book", "Journal", "Ledger", "Reports", "Receipts", "Settings"]);
+    expect(bookLabel()).toBe("Household");
 
     act(() => setLocale("zh-CN"));
     expect(labels()).toEqual(["家庭账簿", "日记账", "总账", "报表", "收据", "设置"]);
+    expect(bookLabel()).toBe("家庭");
+
+    act(() => {
+      createBook("家計", "household");
+      root.querySelector<HTMLButtonElement>(".book-switcher-trigger")!.click();
+    });
+    const bookOptions = () => Array.from(root.querySelectorAll('[role="option"]'), (option) => option.textContent);
+    expect(bookOptions()).toEqual(["家庭", "家計"]);
+
+    act(() => renameBook(DEFAULT_BOOK_ID, "My Budget"));
+    expect(bookLabel()).toBe("My Budget");
+    expect(bookOptions()).toEqual(["My Budget", "家計"]);
   } finally {
     act(() => render(null, root));
     root.remove();

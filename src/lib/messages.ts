@@ -2,6 +2,7 @@ import type { Locale } from "./locale";
 
 const ja = {
   home: "家計簿",
+  defaultBookName: "家計",
   receipts: "領収書",
   receiptIssuing: "領収書発行",
   accounts: "勘定科目",
@@ -136,6 +137,7 @@ const ja = {
 
 const en = {
   home: "Household Book",
+  defaultBookName: "Household",
   receipts: "Receipts",
   receiptIssuing: "Receipt Issuing",
   accounts: "Accounts",
@@ -270,6 +272,7 @@ const en = {
 
 const zhCN = {
   home: "家庭账簿",
+  defaultBookName: "家庭",
   receipts: "收据",
   receiptIssuing: "开具收据",
   accounts: "会计科目",

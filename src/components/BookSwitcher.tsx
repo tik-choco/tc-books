@@ -6,13 +6,15 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { BookOpenText, Check, ChevronDown, Plus, X } from "lucide-preact";
 import type { Book, BookKind } from "../types";
-import { createBook, getActiveBookId, loadBooks, setActiveBook, subscribeBooks } from "../lib/store";
-import { settingsMessages } from "../lib/locale";
+import { createBook, DEFAULT_BOOK_ID, getActiveBookId, loadBooks, setActiveBook, subscribeBooks } from "../lib/store";
+import { settingsMessages, useLocale } from "../lib/locale";
+import { messages } from "../lib/messages";
 import "../styles/bookSwitcher.css";
 
 export const BOOK_KIND_ORDER: BookKind[] = ["household", "circle", "business"];
 
 export function BookSwitcher(): JSX.Element {
+  const t = messages[useLocale()];
   const [books, setBooks] = useState<Book[]>(() => loadBooks());
   const [activeId, setActiveId] = useState<string>(() => getActiveBookId());
   const [open, setOpen] = useState(false);
@@ -73,6 +75,10 @@ export function BookSwitcher(): JSX.Element {
 
   const activeBook = books.find((b) => b.id === activeId) ?? books[0];
 
+  function displayName(book: Book): string {
+    return book.id === DEFAULT_BOOK_ID && book.name === "家計" ? t.defaultBookName : book.name;
+  }
+
   return (
     <div class="book-switcher" ref={rootRef}>
       <button
@@ -84,7 +90,7 @@ export function BookSwitcher(): JSX.Element {
         title="帳簿を切り替え"
       >
         <BookOpenText size={15} />
-        <span class="book-switcher-label">{activeBook?.name ?? "帳簿"}</span>
+        <span class="book-switcher-label">{activeBook ? displayName(activeBook) : "帳簿"}</span>
         <ChevronDown size={14} class={`book-switcher-chevron${open ? " book-switcher-chevron--open" : ""}`} />
       </button>
 
@@ -100,7 +106,7 @@ export function BookSwitcher(): JSX.Element {
                   aria-selected={book.id === activeId}
                   onClick={() => selectBook(book.id)}
                 >
-                  <span class="book-switcher-item-name">{book.name}</span>
+                  <span class="book-switcher-item-name">{displayName(book)}</span>
                   {book.id === activeId ? <Check size={14} /> : null}
                 </button>
               </li>
