@@ -242,6 +242,13 @@
   color: var(--text);
 }
 
+.home-amount-hint {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
 .home-field-row {
   display: grid;
   grid-template-columns: 1fr 1fr;

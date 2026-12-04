@@ -6,6 +6,7 @@ import { paymentMethods, quickExpenseCategories } from "../lib/accounts";
 import { setLocale } from "../lib/locale";
 import { loadEntries } from "../lib/store";
 import { HomeView } from "./HomeView";
+import { JournalView } from "./JournalView";
 
 vi.mock("../lib/accounts", { spy: true });
 
@@ -45,8 +46,36 @@ function addEntry() {
 
 function errorText(field: Element) {
   expect(field.getAttribute("aria-invalid")).toBe("true");
-  return document.getElementById(field.getAttribute("aria-describedby")!)?.textContent;
+  const descriptions = field.getAttribute("aria-describedby")?.split(" ") ?? [];
+  return descriptions.map((id) => document.getElementById(id))
+    .find((description) => description?.getAttribute("role") === "alert")?.textContent;
 }
+
+it.each([
+  ["ja", "金額を1円単位で入力して保存できます。事前設定は不要です。"],
+  ["en", "Enter an amount in whole yen and save. No setup needed."],
+  ["zh-CN", "输入整数日元金额即可保存，无需事先设置。"],
+] as const)("shows the first amount hint in %s and saves a single Journal entry", (locale, message) => {
+  const previousLang = document.documentElement.lang;
+  try {
+    act(() => setLocale(locale));
+    const hint = root.querySelector<HTMLElement>(".home-amount-hint")!;
+    expect(hint.textContent).toBe(message);
+    expect(amount.getAttribute("aria-describedby")).toBe(hint.id);
+
+    enterAmount("1200");
+    addEntry();
+    expect(root.querySelector(".home-amount-hint")).toBeNull();
+    expect(amount.hasAttribute("aria-describedby")).toBe(false);
+
+    act(() => render(<JournalView />, root));
+    const rows = root.querySelectorAll("tbody tr");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("1,200");
+  } finally {
+    document.documentElement.lang = previousLang;
+  }
+});
 
 it("scrolls to Quick Entry and focuses the amount from the empty state", () => {
   const button = root.querySelector<HTMLButtonElement>("button.home-empty-action")!;
@@ -81,7 +110,7 @@ it.each([
 
     enterAmount("1200");
     expect(amount.hasAttribute("aria-invalid")).toBe(false);
-    expect(amount.hasAttribute("aria-describedby")).toBe(false);
+    expect(amount.getAttribute("aria-describedby")).toBe(root.querySelector(".home-amount-hint")?.id);
     expect(root.querySelector('[role="alert"]')).toBeNull();
   },
 );

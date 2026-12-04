@@ -104,6 +104,7 @@ export function HomeView({ focusExpense, onExpenseFocused }: {
   const [invalidFields, setInvalidFields] = useState<QuickField[]>([]);
   const focusTarget = useRef<HTMLElement | null>(null);
   const formId = useId();
+  const amountHintId = entries.length === 0 ? `${formId}-amount-hint` : undefined;
   const [formError, setFormError] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState<boolean>(false);
   const [aiError, setAiError] = useState<{
@@ -144,10 +145,12 @@ export function HomeView({ focusExpense, onExpenseFocused }: {
 
   function fieldAttributes(field: QuickField) {
     const invalid = visibleErrors.includes(field);
+    const id = `${formId}-${field}`;
+    const descriptions = [field === "amount" ? amountHintId : undefined, invalid ? `${id}-error` : undefined];
     return {
-      id: `${formId}-${field}`,
+      id,
       "aria-invalid": invalid || undefined,
-      "aria-describedby": invalid ? `${formId}-${field}-error` : undefined,
+      "aria-describedby": descriptions.filter(Boolean).join(" ") || undefined,
     };
   }
 
@@ -371,6 +374,7 @@ export function HomeView({ focusExpense, onExpenseFocused }: {
                 }}
               />
             </div>
+            {amountHintId && <p id={amountHintId} class="home-amount-hint">{t.firstAmountHint}</p>}
             {fieldError("amount")}
           </div>
 
