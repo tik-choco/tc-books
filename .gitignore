@@ -33,4 +33,6 @@ dist-ssr
 # Internal build specs — kept local only (public repository)
 docs/*
 !docs/ledger-sharing.md
+!docs/ledger-sharing.en.md
+!docs/ledger-sharing.zh-CN.md
 CLAUDE.md

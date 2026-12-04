@@ -11,6 +11,8 @@ tc-books は、複式簿記に基づくブラウザ向けの家計簿アプリ�
 - レシート画像を読み取って取り込んだり、印刷用の領収書を発行したりできます。画像の文字認識は任意です。
 - 設定の暗号化保管機能で帳簿をバックアップ・復元できます。
 
+帳簿の共有と復元 [English](docs/ledger-sharing.en.md) · [日本語](docs/ledger-sharing.md) · [简体中文](docs/ledger-sharing.zh-CN.md)
+
 ## 動作に必要なもの
 
 - Node.js 22.12 以降の 22.x 系、npm、Web ブラウザ。

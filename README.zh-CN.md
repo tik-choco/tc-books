@@ -11,6 +11,8 @@ tc-books 是一款基于复式记账的浏览器家庭记账应用。账簿保�
 - 使用可选的文字识别功能导入小票图片，也可以开具可打印的收据。
 - 在设置中通过加密保险库备份和恢复账簿。
 
+账簿的共享与恢复 [English](docs/ledger-sharing.en.md) · [日本語](docs/ledger-sharing.md) · [简体中文](docs/ledger-sharing.zh-CN.md)
+
 ## 环境要求
 
 - Node.js 22.x（22.12 或更高版本）、npm 和浏览器。

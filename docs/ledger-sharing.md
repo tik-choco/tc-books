@@ -1,3 +1,5 @@
+[English](ledger-sharing.en.md) · [日本語](ledger-sharing.md) · [简体中文](ledger-sharing.zh-CN.md)
+
 # 帳簿の共有と復元
 
 「設定」→「帳簿」で共有を停止すると、この端末はすぐに元の共有ルームを退出し、新しい帳簿 ID に切り替わります。以前の参加者の端末には、それまでのコピーが残ります。

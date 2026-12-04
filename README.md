@@ -11,6 +11,8 @@ tc-books is a browser-based household bookkeeping app built around double-entry 
 - Import receipt images with optional text recognition, or issue printable receipts.
 - Back up and restore your books through the encrypted vault in Settings.
 
+Ledger sharing and restore [English](docs/ledger-sharing.en.md) · [日本語](docs/ledger-sharing.md) · [简体中文](docs/ledger-sharing.zh-CN.md)
+
 ## Requirements
 
 - Node.js 22.12 or later in the 22.x series, npm, and a web browser.
