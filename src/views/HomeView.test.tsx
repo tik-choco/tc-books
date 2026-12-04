@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -283,4 +284,29 @@ it.each([
     vi.useRealTimers();
     document.documentElement.lang = previousLang;
   }
+});
+
+it("gives the month navigator buttons a touch target of at least 44px", () => {
+  // jsdom does not lay out CSS, so check the declared sizes in the stylesheet.
+  const css = readFileSync(`${process.cwd()}/src/styles/home.css`, "utf8");
+  const block = (selector: string) => {
+    const start = css.indexOf(`${selector} {`);
+    expect(start).toBeGreaterThanOrEqual(0);
+    return css.slice(start, css.indexOf("}", start));
+  };
+  const px = (body: string, prop: string) =>
+    Number(body.match(new RegExp(`(?:^|\\s)${prop}:\\s*(-?\\d+)px`))?.[1]);
+
+  const btn = block(".home-month-btn");
+  const hit = block(".home-month-btn::before");
+  expect(btn).toMatch(/position:\s*relative/);
+  expect(hit).toMatch(/position:\s*absolute/);
+  // The pseudo-element is positioned from the padding box (size minus border).
+  const border = Number(btn.match(/border:\s*(\d+)px/)?.[1] ?? 0);
+  const inset = -px(hit, "inset");
+  for (const prop of ["width", "height"]) {
+    expect(px(btn, prop) - 2 * border + 2 * inset).toBeGreaterThanOrEqual(44);
+  }
+  // The extra area stays within half the 12px navigator gap, so it never overlaps the month label.
+  expect(inset - border).toBeLessThanOrEqual(6);
 });

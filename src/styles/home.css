@@ -22,6 +22,7 @@
 }
 
 .home-month-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -35,6 +36,15 @@
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
     border-color var(--dur-fast) var(--ease);
+}
+
+/* 見た目は 36px のまま、タップ領域を 44x44px に広げる（ナビの gap 12px 内に収まる） */
+.home-month-btn::before {
+  content: "";
+  position: absolute;
+  /* 擬似要素の基準はパディングボックス（34px）なので -5px で 44px */
+  inset: -5px;
+  border-radius: inherit;
 }
 
 .home-month-btn:hover {
