@@ -150,8 +150,8 @@ export function HomeView(): JSX.Element {
 
   function focusQuickEntry() {
     const input = document.getElementById(fieldAttributes("amount").id);
-    input?.scrollIntoView?.({ block: "center" });
-    input?.focus();
+    input?.closest("form")?.scrollIntoView?.({ block: "start" });
+    input?.focus({ preventScroll: true });
   }
 
   function fieldError(field: QuickField) {

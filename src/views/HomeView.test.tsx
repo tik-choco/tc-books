@@ -48,6 +48,18 @@ function errorText(field: Element) {
   return document.getElementById(field.getAttribute("aria-describedby")!)?.textContent;
 }
 
+it("scrolls to Quick Entry and focuses the amount from the empty state", () => {
+  const button = root.querySelector<HTMLButtonElement>("button.home-empty-action")!;
+  const scrollIntoView = vi.spyOn(amount.form!, "scrollIntoView");
+
+  button.focus();
+  act(() => button.click());
+
+  expect(scrollIntoView).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(amount);
+  scrollIntoView.mockRestore();
+});
+
 it.each([
   ["", "金額を入力してください"],
   ["0", "金額は1円以上の整数"],
