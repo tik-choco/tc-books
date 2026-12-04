@@ -24,7 +24,8 @@
   /* Text */
   --text: #16181d;
   --text-muted: #5a5f6b;
-  --text-subtle: #888e9a;
+  /* ≥4.5:1 on --surface and --surface-2 (checked in themeContrast.test.ts) */
+  --text-subtle: #696e7a;
   --on-primary: #ffffff;
 
   /* Brand accent (deep ledger green) */
@@ -112,7 +113,7 @@
 
   --text: #e8eaee;
   --text-muted: #a0a6b0;
-  --text-subtle: #737985;
+  --text-subtle: #868c97;
   --on-primary: #06130d;
 
   --primary: #58c396;
