@@ -438,8 +438,8 @@ export function translate(locale: Locale, key: keyof typeof ja): string {
   return messages[locale][key];
 }
 
-// Display labels for built-in accounts. Account names remain the
-// source of truth for Japanese and for user-created accounts.
+// Display labels for built-in accounts, keyed by ID. An ID and its Japanese
+// name can be paired when the same ID has different meanings across charts.
 export const accountLabels: Partial<Record<string, Record<Exclude<Locale, "ja">, string>>> = {
   "cash": { en: "Cash", "zh-CN": "现金" },
   "bank": { en: "Bank account", "zh-CN": "银行账户" },
@@ -486,6 +486,7 @@ export const accountLabels: Partial<Record<string, Record<Exclude<Locale, "ja">,
   "meeting": { en: "Meeting expenses", "zh-CN": "会议费" },
   "insurance-biz": { en: "Property and casualty insurance", "zh-CN": "财产和意外保险费" },
   "receivable": { en: "Accounts receivable", "zh-CN": "应收账款" },
+  "receivable:未収金": { en: "Other receivables", "zh-CN": "其他应收款" },
   "other-asset": { en: "Other assets", "zh-CN": "其他资产" },
   "loan": { en: "Loans payable", "zh-CN": "借款" },
   "payable": { en: "Accrued payables", "zh-CN": "其他应付款" },

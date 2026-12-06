@@ -142,19 +142,22 @@ export function standardAccountsFor(kind: BookKind): Account[] {
 
 const ALL_STANDARD_CHARTS: Account[][] = [HOUSEHOLD_ACCOUNTS, CIRCLE_ACCOUNTS, BUSINESS_ACCOUNTS];
 
+/** 標準科目の表示名を翻訳し、利用者が付けた名前はそのまま使う。 */
 export function accountDisplayName(account: Account, locale: Locale): string {
-  if (locale === "ja" || !ALL_STANDARD_CHARTS.some((chart) => chart.includes(account))) {
-    return account.name;
-  }
-  if (account.id === "receivable" && CIRCLE_ACCOUNTS.includes(account)) {
-    return locale === "en" ? "Other receivables" : "其他应收款";
-  }
-  return accountLabels[account.id]?.[locale] ?? account.name;
+  if (locale === "ja" || account.isCustom) return account.name;
+  const isStandard = ALL_STANDARD_CHARTS.some((chart) =>
+    chart.some((standard) => standard.id === account.id && standard.name === account.name),
+  );
+  if (!isStandard) return account.name;
+  const labels = accountLabels[`${account.id}:${account.name}`] ?? accountLabels[account.id];
+  return labels?.[locale] ?? account.name;
 }
 
-/** アクティブ帳簿の standardAccountsFor() + loadCustomAccounts()、code昇順 */
+/** 標準科目と保存済み科目を ID で統合する。同じ ID では保存済み科目を優先する。 */
 export function allAccounts(book = getActiveBook()): Account[] {
-  return [...standardAccountsFor(book.kind), ...loadCustomAccounts(book.id)].sort((a, b) => a.code.localeCompare(b.code));
+  const accountsById = new Map(standardAccountsFor(book.kind).map((account) => [account.id, account]));
+  for (const account of loadCustomAccounts(book.id)) accountsById.set(account.id, account);
+  return [...accountsById.values()].sort((a, b) => a.code.localeCompare(b.code));
 }
 
 /** archived除外 */

@@ -28,7 +28,7 @@ import {
   validateReceiptInput,
 } from "../lib/receipts";
 import { downloadBlob, receiptPngFileName, receiptSheetToPngBlob } from "../lib/receiptImage";
-import { paymentMethods, quickIncomeCategories } from "../lib/accounts";
+import { accountDisplayName, paymentMethods, quickIncomeCategories } from "../lib/accounts";
 import { todayYmd, validateEntry } from "../lib/journal";
 import { LEDGER_MESSAGES } from "../lib/ledgerMessages";
 import { ReceiptPrintable } from "../components/ReceiptPrintable";
@@ -182,6 +182,7 @@ export function ReceiptsView(): JSX.Element {
 
 function ReceiptIssueForm(props: { onClose: () => void; onIssued: (receipt: IssuedReceipt) => void }): JSX.Element {
   const { onClose, onIssued } = props;
+  const locale = useLocale();
 
   const methods = useMemo(() => paymentMethods(), []);
   const incomeCategories = useMemo(() => quickIncomeCategories(), []);
@@ -334,7 +335,7 @@ function ReceiptIssueForm(props: { onClose: () => void; onIssued: (receipt: Issu
                   <select value={methodId} onChange={(e) => setMethodId(e.currentTarget.value)}>
                     {methods.map((a) => (
                       <option key={a.id} value={a.id}>
-                        {a.name}
+                        {accountDisplayName(a, locale)}
                       </option>
                     ))}
                   </select>
@@ -344,7 +345,7 @@ function ReceiptIssueForm(props: { onClose: () => void; onIssued: (receipt: Issu
                   <select value={revenueId} onChange={(e) => setRevenueId(e.currentTarget.value)}>
                     {incomeCategories.map((a) => (
                       <option key={a.id} value={a.id}>
-                        {a.name}
+                        {accountDisplayName(a, locale)}
                       </option>
                     ))}
                   </select>

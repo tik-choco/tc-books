@@ -29,7 +29,7 @@ import type { ImageInput } from "../lib/image";
 import { compressImageDataUrl, readImageFile } from "../lib/image";
 import { canScanReceipt, scanReceipt } from "../lib/ocr";
 import type { ReceiptDraft, ReceiptDraftForm, ReceiptScan } from "../types";
-import { paymentMethods, quickExpenseCategories } from "../lib/accounts";
+import { accountDisplayName, paymentMethods, quickExpenseCategories } from "../lib/accounts";
 import { buildQuickEntry, todayYmd, validateEntry } from "../lib/journal";
 import { deleteReceiptDraft, loadReceiptDrafts, subscribeBooks, upsertEntry, upsertReceiptDraft } from "../lib/store";
 import { useLocale } from "../lib/locale";
@@ -82,7 +82,8 @@ export function ReceiptImportButton(props: {
   label?: string;
   onCreated?: (entry: JournalEntry) => void;
 }): JSX.Element {
-  const t = messages[useLocale()];
+  const locale = useLocale();
+  const t = messages[locale];
   const [scanAvailable, setScanAvailable] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [stage, setStage] = useState<Stage>("pick");
@@ -542,7 +543,7 @@ export function ReceiptImportButton(props: {
                   >
                     {categories.map((account) => (
                       <option key={account.id} value={account.id}>
-                        {account.name}
+                        {accountDisplayName(account, locale)}
                       </option>
                     ))}
                   </select>
@@ -555,7 +556,7 @@ export function ReceiptImportButton(props: {
                   >
                     {methods.map((account) => (
                       <option key={account.id} value={account.id}>
-                        {account.name}
+                        {accountDisplayName(account, locale)}
                       </option>
                     ))}
                   </select>

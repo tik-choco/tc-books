@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { BookKind } from "../types";
 import { createBook, setActiveBook } from "./store";
-import { accountById, standardAccountsFor } from "./accounts";
+import { accountById, accountDisplayName, standardAccountsFor } from "./accounts";
 
 const KINDS: BookKind[] = ["household", "circle", "business"];
 
@@ -46,5 +46,24 @@ describe("accountById fallback", () => {
 
   it("存在しないidはundefined", () => {
     expect(accountById("does-not-exist")).toBeUndefined();
+  });
+});
+
+describe("accountDisplayName", () => {
+  const food = standardAccountsFor("household").find((account) => account.id === "food")!;
+
+  it("translates a copy of a built-in account", () => {
+    expect(accountDisplayName({ ...food }, "en")).toBe("Groceries");
+  });
+
+  it("keeps a custom name even when it matches a built-in account", () => {
+    expect(accountDisplayName({ ...food, isCustom: true }, "en")).toBe("食費");
+  });
+
+  it("distinguishes club receivables from trade receivables", () => {
+    const circle = standardAccountsFor("circle").find((account) => account.id === "receivable")!;
+    const household = standardAccountsFor("household").find((account) => account.id === "receivable")!;
+    expect(accountDisplayName({ ...circle }, "en")).toBe("Other receivables");
+    expect(accountDisplayName(household, "en")).toBe("Accounts receivable");
   });
 });

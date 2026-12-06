@@ -5,7 +5,8 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { Plus, Save, Sparkles, Trash2, X } from "lucide-preact";
 import type { Account, AccountType, JournalEntry, JournalLine } from "../types";
-import { activeAccounts } from "../lib/accounts";
+import { accountDisplayName, activeAccounts } from "../lib/accounts";
+import { useLocale } from "../lib/locale";
 import { newEntryId, nowIso, todayYmd, validateEntry } from "../lib/journal";
 import { upsertEntry } from "../lib/store";
 import { suggestEntry } from "../lib/suggest";
@@ -52,6 +53,7 @@ export function EntryEditor(props: {
   onDelete?: () => void;
 }): JSX.Element {
   const { entry, onClose, onDelete } = props;
+  const locale = useLocale();
   const isNew = entry === null;
 
   const accounts = useMemo(() => activeAccounts(), []);
@@ -273,7 +275,7 @@ export function EntryEditor(props: {
                     <optgroup key={g.type} label={g.label}>
                       {g.accounts.map((a) => (
                         <option key={a.id} value={a.id}>
-                          {a.name}
+                          {accountDisplayName(a, locale)}
                         </option>
                       ))}
                     </optgroup>

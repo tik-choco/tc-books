@@ -3,33 +3,11 @@ import type { ResolvedLlmTargetV1 } from "@tik-choco/mistai/llm-config";
 import { loadSharedConfig, loadLocalSettings, type ReasoningEffort } from "./llmSettings";
 import { rooms } from "./network";
 import { aiMessages } from "./llmMessages";
+import { standardAccountsFor } from "./accounts";
 import type { ReceiptScan, ReceiptScanItem } from "../types";
 
-/**
- * Standard expense account ids the model may choose from, kept in sync by
- * hand with `accounts.ts`'s quickExpenseCategories() id set (see
- * docs/CONTRACTS.md). Duplicated here rather than imported so ocr.ts doesn't
- * take a dependency on the domain worker's accounts.ts.
- */
-const CATEGORY_OPTIONS: { id: string; name: string }[] = [
-  { id: "food", name: "食費" },
-  { id: "dining", name: "外食" },
-  { id: "daily", name: "日用品" },
-  { id: "housing", name: "住居・家賃" },
-  { id: "utilities", name: "水道光熱" },
-  { id: "communication", name: "通信" },
-  { id: "transport", name: "交通" },
-  { id: "medical", name: "医療" },
-  { id: "education", name: "教育" },
-  { id: "entertainment", name: "娯楽" },
-  { id: "clothing", name: "衣服・美容" },
-  { id: "social", name: "交際費" },
-  { id: "insurance", name: "保険" },
-  { id: "tax", name: "税金" },
-  { id: "supplies", name: "消耗品" },
-  { id: "misc-expense", name: "雑費" },
-];
-
+const CATEGORY_OPTIONS = standardAccountsFor("household")
+  .filter((account) => account.type === "expense" && account.quickCategory);
 const CATEGORY_IDS = new Set(CATEGORY_OPTIONS.map((option) => option.id));
 
 const RETRY_MESSAGE =

@@ -53,7 +53,8 @@ it.each([
   expect(root.querySelector('input[type="file"]')).toBeNull();
 });
 
-it("recognizes a selected receipt when configured", async () => {
+it("recognizes a selected receipt and localizes the account choices", async () => {
+  localStorage.setItem("tc-books:locale", "en");
   const config = emptyLlmConfig();
   config.providers = [{ id: "test", label: "Test", baseUrl: "https://example.test/v1", apiKey: "" }];
   config.defaultModel = { providerId: "test", model: "receipt" };
@@ -78,6 +79,8 @@ it("recognizes a selected receipt when configured", async () => {
   await vi.waitFor(() => {
     expect(root.querySelector<HTMLInputElement>('input[placeholder="店名"]')?.value).toBe("Test shop");
   });
+  expect(root.querySelector('option[value="food"]')?.textContent).toBe("Groceries");
+  expect(root.querySelector('option[value="cash"]')?.textContent).toBe("Cash");
   expect(fetchReceipt).toHaveBeenCalledTimes(2);
 });
 

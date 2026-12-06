@@ -33,7 +33,7 @@ import { monthlySummary } from "../lib/reports";
 import { ReceiptImportButton } from "../components/ReceiptImport";
 import { suggestEntry } from "../lib/suggest";
 import type { SuggestAccountOption } from "../lib/suggest";
-import { useLocale } from "../lib/locale";
+import { useLocale, type Locale } from "../lib/locale";
 import { messages } from "../lib/messages";
 import { loadLocalSettings, subscribeLocalSettings } from "../lib/llmSettings";
 import { parseQuickAmount, quickAmountError, quickEntryMessages, type QuickField } from "./quickEntryValidation";
@@ -63,16 +63,16 @@ interface EntryGist {
 }
 
 /** quick/ocr由来はカテゴリ科目名を表示、それ以外(手動の複雑な仕訳)は「仕訳」とだけ出す */
-function describeEntry(entry: JournalEntry): EntryGist {
+function describeEntry(entry: JournalEntry, locale: Locale): EntryGist {
   if (entry.source === "quick" || entry.source === "ocr") {
     for (const line of entry.lines) {
       const account = accountById(line.accountId);
       if (!account) continue;
       if (account.type === "expense" && line.debit > 0) {
-        return { label: account.name, amount: line.debit, tone: "expense" };
+        return { label: accountDisplayName(account, locale), amount: line.debit, tone: "expense" };
       }
       if (account.type === "revenue" && line.credit > 0) {
-        return { label: account.name, amount: line.credit, tone: "income" };
+        return { label: accountDisplayName(account, locale), amount: line.credit, tone: "income" };
       }
     }
   }
@@ -565,7 +565,7 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
               <ul class="home-breakdown-list">
                 {summary.byExpenseCategory.map((c) => (
                   <li class="home-breakdown-row" key={c.account.id}>
-                    <span class="home-breakdown-name">{c.account.name}</span>
+                    <span class="home-breakdown-name">{accountDisplayName(c.account, locale)}</span>
                     <span class="home-breakdown-bar-track">
                       <span
                         class="home-breakdown-bar-fill"
@@ -584,7 +584,7 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
                 <ul class="home-breakdown-list home-breakdown-list--small">
                   {summary.byIncomeCategory.map((c) => (
                     <li class="home-breakdown-row home-breakdown-row--income" key={c.account.id}>
-                      <span class="home-breakdown-name">{c.account.name}</span>
+                      <span class="home-breakdown-name">{accountDisplayName(c.account, locale)}</span>
                       <span class="home-breakdown-bar-track home-breakdown-bar-track--income">
                         <span
                           class="home-breakdown-bar-fill home-breakdown-bar-fill--income"
@@ -606,7 +606,7 @@ export function HomeView({ focusExpense, onExpenseFocused, onViewEntry }: {
             </h2>
             <ul class="home-recent-list">
               {recentEntries.map((entry) => {
-                const gist = describeEntry(entry);
+                const gist = describeEntry(entry, locale);
                 return (
                   <li class="home-recent-row" key={entry.id}>
                     <span class="home-recent-date">{formatDay(entry.date)}</span>
