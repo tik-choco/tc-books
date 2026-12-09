@@ -1,6 +1,7 @@
 import type { ConfirmRequest, PairingStorage, Risk } from "@tik-choco/mistlib-mcp";
 import { isNamespaceGrant, isProviderTicket } from "@tik-choco/mistlib-mcp/wire";
 import type { Book } from "../types";
+import { scopeAllows } from "./mcpCore";
 
 export const BOOKS_MCP_NAMESPACE = "tc-books";
 
@@ -96,8 +97,7 @@ export function mcpScopeAllows(book: Book, risk: Risk, catalogDigest: string | u
     const now = Math.floor(Date.now() / 1000);
     if (!ticket || now < ticket.nbf || now >= ticket.exp) return false;
     const scope = readScope(scopesKey(ticket) + mcpBookKey(book));
-    if (scope === "none") return false;
-    if (risk !== "read" && scope !== "gateway" && scope !== risk) return false;
+    if (!scopeAllows(scope, risk)) return false;
 
     const raw = localStorage.getItem(GRANT_KEY);
     if (raw === null) return risk === "read";

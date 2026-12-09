@@ -3,7 +3,8 @@
 import type { ParseArgsOptionsConfig } from 'node:util';
 import type { Account } from '../src/types.ts';
 import { mergeAccounts } from '../src/lib/chart.ts';
-import type { BookRecord, Store } from './store.ts';
+import type { Book } from '../src/types.ts';
+import type { Store } from './store.ts';
 
 export const VERSION = '0.1.0';
 
@@ -27,13 +28,26 @@ export type Values = Record<string, string | boolean | (string | boolean)[] | un
 export interface Ctx {
   io: Io;
   store: Store;
+  /** The library's directory. */
+  dir: string;
   today(): string;
+  json: boolean;
+}
+
+/** A mistake in how the command was called (exit code 2). */
+export class UsageError extends Error {}
+
+/** Progress and notes, on standard error, so that standard output only has the result. */
+export function note(io: Io, text: string): void {
+  io.stderr(`${printable(text)}\n`);
 }
 
 export interface Command {
   /** [least, most] positional arguments */
   args: [number, number];
   options?: ParseArgsOptionsConfig;
+  /** Keeps running (until Ctrl+C or end of input) and makes its own transactions. */
+  long?: boolean;
   run(ctx: Ctx, positionals: string[], values: Values): Output | void | Promise<Output | void>;
 }
 
@@ -80,18 +94,14 @@ export function findAccountRef(accounts: Account[], ref: string): Account {
   return find(accounts, ref, 'account', (account) => [account.code]);
 }
 
-export function selectBook(store: Store, ref: string | undefined): BookRecord {
+export function selectBook(store: Store, ref: string | undefined): Book {
   const books = store.listBooks();
   if (ref !== undefined) return find(books, ref, 'book', (book) => [book.name]);
-  const chosen = books.find((book) => book.id === store.getSetting('default-book'));
-  if (chosen) return chosen;
-  if (books.length === 1) return books[0];
-  if (books.length === 0) throw new Error('There is no book yet. Create one with: tc-books book add <name>');
-  throw new Error(`Choose a book with --book: ${books.map((book) => `${book.id} ${book.name}`).join(', ')}`);
+  return books.find((book) => book.id === store.activeBookId()) ?? books[0];
 }
 
 /** The book chosen by --book (or the default) with its merged chart of accounts. */
-export function openBook(ctx: Ctx, values: Values): { book: BookRecord; accounts: Account[] } {
+export function openBook(ctx: Ctx, values: Values): { book: Book; accounts: Account[] } {
   const book = selectBook(ctx.store, opt(values, 'book'));
   return { book, accounts: mergeAccounts(book.kind, ctx.store.customAccounts(book.id)) };
 }

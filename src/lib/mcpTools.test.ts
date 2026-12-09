@@ -7,7 +7,8 @@ import type { Book } from "../types";
 import { confirmMcpBookCall, createMcpPairingStorage, loadMcpPermissions, mcpBookKey, mcpScopeAllows, saveMcpScope, type McpScopes } from "./mcpAccess";
 import { registerBooksTools } from "./mcpTools";
 import * as store from "./store";
-import { createBook, getActiveBook, getActiveBookId, loadBooks, loadEntries, loadMcpJournalHistory, undoMcpEntry, upsertEntry } from "./store";
+import { scopeAllows } from "./mcpCore";
+import { createBook, getActiveBook, getActiveBookId, loadBooks, loadEntries, loadMcpJournalHistory, undoMcpChange, undoMcpEntry, upsertEntry } from "./store";
 
 const PAIRING_KEY = "mist-mcp:v1:pairing";
 const GRANT_KEY = `${PAIRING_KEY}:grant:tc-books`;
@@ -236,7 +237,7 @@ describe("tc-books MCP tools", () => {
     grant(["read", "write"]);
     await call("add_journal_entry", entryInput(book.id));
     const [entry] = loadEntries(book.id);
-    expect(loadMcpJournalHistory(book)).toEqual([{ tool: "add_journal_entry", entry, canUndo: true, undoneAt: undefined }]);
+    expect(loadMcpJournalHistory(book)).toMatchObject([{ tool: "add_journal_entry", entry, index: 0, canUndo: true, undoneAt: undefined }]);
     expect(undoMcpEntry(book, entry.id)).toBe(true);
     expect(loadEntries(book.id)).toEqual([]);
     expect(loadMcpJournalHistory(book)).toMatchObject([{ entry, canUndo: false, undoneAt: expect.any(String) }]);
@@ -248,6 +249,113 @@ describe("tc-books MCP tools", () => {
     expect(undoMcpEntry(book, second.id)).toBe(false);
     expect(loadEntries(book.id)[0].description).toBe("Edited locally");
     expect(loadMcpJournalHistory(book)[0]).toMatchObject({ entry: second, canUndo: false });
+  });
+
+  function seed(bookId: string, id: string, date: string, accountId: string, createdAt: string) {
+    upsertEntry({
+      id, date, description: id, source: "manual", createdAt, updatedAt: createdAt,
+      lines: [{ accountId, debit: 100, credit: 0 }, { accountId: "cash", debit: 0, credit: 100 }],
+    }, bookId);
+  }
+
+  it("lists journal entries newest first with range, account and limit filters", async () => {
+    const book = getActiveBook();
+    seed(book.id, "a", "2026-07-01", "food", "2026-07-01T00:00:00.000Z");
+    seed(book.id, "b", "2026-07-03", "food", "2026-07-03T00:00:00.000Z");
+    seed(book.id, "c", "2026-07-03", "books", "2026-07-03T01:00:00.000Z");
+    seed(book.id, "d", "2026-07-05", "food", "2026-07-05T00:00:00.000Z");
+    const ids = async (args: object) => {
+      const reply = await call("list_journal_entries", { bookId: book.id, ...args }) as {
+        result: { structuredContent: { entries: { id: string }[]; total: number } };
+      };
+      return { ids: reply.result.structuredContent.entries.map(entry => entry.id), total: reply.result.structuredContent.total };
+    };
+    expect(await ids({})).toEqual({ ids: ["d", "c", "b", "a"], total: 4 });
+    expect(await ids({ from: "2026-07-02", to: "2026-07-04" })).toEqual({ ids: ["c", "b"], total: 2 });
+    expect(await ids({ accountId: "food" })).toEqual({ ids: ["d", "b", "a"], total: 3 });
+    expect(await ids({ limit: 2 })).toEqual({ ids: ["d", "c"], total: 4 });
+    expect(await call("list_journal_entries", { bookId: book.id, from: "2026-07-05", to: "2026-07-01" })).toMatchObject({ result: { isError: true } });
+    expect(await call("list_journal_entries", { bookId: book.id, limit: 501 })).toMatchObject({ error: { code: -32602 } });
+  });
+
+  it("gates update and delete on destructive scope and keeps add on write scope", async () => {
+    const book = getActiveBook();
+    seed(book.id, "x", "2026-07-01", "food", "2026-07-01T00:00:00.000Z");
+    grant(["read", "write", "destructive"]);
+    const update = { bookId: book.id, entryId: "x", description: "Changed" };
+    for (const denied of ["read", "write"] as const) {
+      scope(book, denied);
+      expect(await call("update_journal_entry", update)).toMatchObject({ error: { code: -32001 } });
+      expect(await call("delete_journal_entry", { bookId: book.id, entryId: "x" })).toMatchObject({ error: { code: -32001 } });
+    }
+    scope(book, "destructive");
+    expect(await call("add_journal_entry", entryInput(book.id))).toMatchObject({ error: { code: -32001 } });
+    expect(loadEntries(book.id)).toHaveLength(1);
+    expect(await call("update_journal_entry", update)).toMatchObject({
+      result: { structuredContent: { entry: { id: "x", description: "Changed", source: "manual", createdAt: "2026-07-01T00:00:00.000Z" }, previous: { description: "x" } } },
+    });
+    scope(book, "gateway");
+    expect(await call("update_journal_entry", { bookId: book.id, entryId: "x", memo: "note" })).toMatchObject({ result: { structuredContent: { entry: { memo: "note" } } } });
+    expect(await call("update_journal_entry", { bookId: book.id, entryId: "x", memo: "" })).toMatchObject({ result: { structuredContent: { previous: { memo: "note" } } } });
+    expect(loadEntries(book.id)[0]).not.toHaveProperty("memo");
+    expect(await call("update_journal_entry", { bookId: book.id, entryId: "x" })).toMatchObject({ result: { isError: true } });
+    expect(await call("update_journal_entry", { bookId: book.id, entryId: "nope", description: "x" })).toMatchObject({ result: { isError: true } });
+    expect(await call("update_journal_entry", { bookId: book.id, entryId: "x", lines: entryInput(book.id).lines.slice(0, 1).concat({ accountId: "cash", debit: 0, credit: 1 }) }))
+      .toMatchObject({ result: { isError: true } });
+    expect(await call("delete_journal_entry", { bookId: book.id, entryId: "x" })).toMatchObject({ result: { structuredContent: { deleted: { id: "x" } } } });
+    expect(loadEntries(book.id)).toEqual([]);
+    expect(await call("delete_journal_entry", { bookId: book.id, entryId: "x" })).toMatchObject({ result: { isError: true } });
+  });
+
+  it("records edits and deletions and undoes them only while unchanged", async () => {
+    const book = getActiveBook();
+    scope(book, "destructive");
+    grant(["read", "write", "destructive"]);
+    seed(book.id, "x", "2026-07-01", "food", "2026-07-01T00:00:00.000Z");
+    const original = loadEntries(book.id)[0];
+    await call("update_journal_entry", { bookId: book.id, entryId: "x", description: "Changed" });
+    const edited = loadEntries(book.id)[0];
+    expect(loadMcpJournalHistory(book)).toMatchObject([{ tool: "update_journal_entry", entry: edited, previous: original, index: 0, canUndo: true, at: expect.any(String) }]);
+    expect(undoMcpChange(book, 0)).toBe(true);
+    expect(loadEntries(book.id)).toEqual([original]);
+    expect(undoMcpChange(book, 0)).toBe(false);
+
+    await call("delete_journal_entry", { bookId: book.id, entryId: "x" });
+    expect(loadEntries(book.id)).toEqual([]);
+    expect(loadMcpJournalHistory(book)[0]).toMatchObject({ tool: "delete_journal_entry", entry: original, index: 1, canUndo: true });
+    expect(undoMcpChange(book, 1)).toBe(true);
+    expect(loadEntries(book.id)).toEqual([original]);
+
+    // An entry changed since the recorded edit cannot be undone.
+    await call("update_journal_entry", { bookId: book.id, entryId: "x", description: "Again" });
+    upsertEntry({ ...loadEntries(book.id)[0], description: "Local" });
+    expect(undoMcpChange(book, 2)).toBe(false);
+    // A deletion cannot be undone once an entry with that id exists again.
+    await call("delete_journal_entry", { bookId: book.id, entryId: "x" });
+    upsertEntry({ ...original, description: "Recreated" });
+    expect(undoMcpChange(book, 3)).toBe(false);
+    expect(undoMcpChange(book, 99)).toBe(false);
+
+    // An addition is removed by index too. Adding needs the write scope.
+    scope(book, "write");
+    await call("add_journal_entry", entryInput(book.id));
+    const added = loadMcpJournalHistory(book)[0];
+    expect(added).toMatchObject({ tool: "add_journal_entry", canUndo: true });
+    expect(undoMcpChange(book, added.index)).toBe(true);
+  });
+
+  it("scopeAllows keeps the scope semantics", () => {
+    expect(scopeAllows("none", "read")).toBe(false);
+    for (const scope of ["read", "write", "destructive", "gateway"] as const) expect(scopeAllows(scope, "read")).toBe(true);
+    expect(scopeAllows("read", "write")).toBe(false);
+    expect(scopeAllows("read", "destructive")).toBe(false);
+    expect(scopeAllows("write", "write")).toBe(true);
+    expect(scopeAllows("write", "destructive")).toBe(false);
+    expect(scopeAllows("destructive", "destructive")).toBe(true);
+    expect(scopeAllows("destructive", "write")).toBe(false);
+    expect(scopeAllows("gateway", "write")).toBe(true);
+    expect(scopeAllows("gateway", "destructive")).toBe(true);
+    expect(scopeAllows("none", "destructive")).toBe(false);
   });
 
   it("rolls back the operation history if saving the journal fails", async () => {

@@ -66,14 +66,14 @@ describe.each([
     expect(root.textContent).toContain(guidance);
     expect(root.querySelector('a[href="#/home"]')?.textContent).toBe(action);
 
-    act(() => upsertEntry(buildQuickEntry({
+    act(() => { upsertEntry(buildQuickEntry({
       kind: "expense",
       date: todayYmd(),
       amount: 500,
       categoryAccountId: "food",
       methodAccountId: "cash",
       description: "昼食",
-    })));
+    })); });
 
     expect(root.textContent).not.toContain(guidance);
     expect(root.querySelector('a[href="#/home"]')).toBeNull();
@@ -92,14 +92,14 @@ describe.each([
     act(() => cta.click());
     expect(document.activeElement).toBe(root.querySelector(".home-amount-input"));
 
-    act(() => upsertEntry(buildQuickEntry({
+    act(() => { upsertEntry(buildQuickEntry({
       kind: "expense",
       date: todayYmd(),
       amount: 500,
       categoryAccountId: "food",
       methodAccountId: "cash",
       description: "昼食",
-    })));
+    })); });
 
     expect(root.querySelector(".home-empty-action")).toBeNull();
     expect(root.textContent).not.toContain(t.emptyMonthHint);
@@ -119,14 +119,14 @@ describe("Household Book in English", () => {
     );
     expect(root.querySelector(".home-empty-action")?.textContent).toBe("Go to Quick Entry");
 
-    act(() => upsertEntry(buildQuickEntry({
+    act(() => { upsertEntry(buildQuickEntry({
       kind: "income",
       date: todayYmd(),
       amount: 300000,
       categoryAccountId: "salary",
       methodAccountId: "cash",
       description: "Salary",
-    })));
+    })); });
 
     expect(root.querySelector(".home-breakdown-empty")?.textContent).toBe("No expenses this month yet.");
     expect(root.querySelector(".home-breakdown-subtitle")?.textContent).toBe("Income Breakdown");

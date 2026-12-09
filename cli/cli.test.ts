@@ -59,35 +59,48 @@ async function seeded(): Promise<string> {
 describe('basics', () => {
   it('prints help', async () => {
     const dir = tempDir();
-    for (const args of [[], ['help'], ['-h'], ['--help'], ['books', '--help']]) {
+    for (const args of [[], ['help'], ['-h'], ['--help']]) {
       const out: string[] = [];
       const code = await run(args, makeIo(dir, '', out, []));
       expect(code).toBe(0);
       expect(out.join('')).toContain('Usage: tc-books <command> [options]');
     }
+    for (const args of [['books', '--help'], ['help', 'books']]) {
+      const out: string[] = [];
+      expect(await run(args, makeIo(dir, '', out, []))).toBe(0);
+      expect(out.join('')).toContain('Usage: tc-books books');
+    }
+    const out: string[] = [];
+    expect(await run(['help', '--json'], makeIo(dir, '', out, []))).toBe(0);
+    const described = JSON.parse(out.join(''));
+    expect(described.find((item: { command: string }) => item.command === 'vault sync')).toMatchObject({ runsUntilStopped: true });
+    expect(described.find((item: { command: string }) => item.command === 'add').options.map((option: { name: string }) => option.name)).toContain('--debit');
   });
 
   it('rejects unknown commands', async () => {
     const result = await cli(tempDir(), ['frobnicate']);
-    expect(result.code).toBe(1);
+    expect(result.code).toBe(2);
     expect(result.err).toBe('tc-books: Unknown command: frobnicate. See tc-books --help\n');
     expect((await cli(tempDir(), ['book', 'books'])).err).toContain('Unknown command: book books');
     expect((await cli(tempDir(), ['books', 'extra'])).err).toContain('Wrong number of arguments for books');
+    const asJson = await cli(tempDir(), ['--json', 'frobnicate']);
+    expect(JSON.parse(asJson.err)).toEqual({ error: 'Unknown command: frobnicate. See tc-books --help', exitCode: 2 });
+    expect((await cli(tempDir(), ['get', 'nothing'])).code).toBe(1);
   });
 
   it('manages books and the default', async () => {
     const dir = tempDir();
-    expect((await cli(dir, ['books'])).out).toContain('No books yet');
-    expect((await cli(dir, ['entries'])).err).toContain('There is no book yet');
-    const first = (await json(dir, ['book', 'add', 'Home'])).book;
-    const second = (await json(dir, ['book', 'add', 'Club', '--kind', 'circle'])).book;
+    // As in the app, a new library has one book.
     let listed = await json(dir, ['books']);
-    expect(listed.defaultBookId).toBe(first.id);
-    expect(listed.books.map((b: { name: string; entries: number }) => [b.name, b.entries])).toEqual([['Home', 0], ['Club', 0]]);
+    expect(listed.books.map((b: { id: string; name: string }) => [b.id, b.name])).toEqual([['default', '家計']]);
+    expect(listed.defaultBookId).toBe('default');
+    const second = (await json(dir, ['book', 'add', 'Club', '--kind', 'circle'])).book;
+    expect(second.roomId).toMatch(/^[0-9a-f]{32}$/);
+    expect((await json(dir, ['books'])).defaultBookId).toBe('default');
     expect((await cli(dir, ['book', 'use', 'Club'])).code).toBe(0);
     listed = await json(dir, ['books']);
     expect(listed.defaultBookId).toBe(second.id);
-    expect((await json(dir, ['accounts'])).accounts.length).toBeGreaterThan(0);
+    expect((await json(dir, ['accounts'])).accounts.some((a: { id: string }) => a.id === 'membership-fee')).toBe(true);
     expect((await cli(dir, ['book', 'add', 'X', '--kind', 'nope'])).code).toBe(1);
     expect((await cli(dir, ['book', 'rename', second.id.slice(0, 8), 'Circle'])).code).toBe(0);
     const failed = await cli(dir, ['book', 'delete', 'Circle']);
@@ -95,8 +108,45 @@ describe('basics', () => {
     expect(failed.err).toContain('--force');
     expect((await cli(dir, ['book', 'delete', 'Circle', '--force'])).code).toBe(0);
     listed = await json(dir, ['books']);
-    expect(listed.defaultBookId).toBeNull();
+    expect(listed.defaultBookId).toBe('default');
     expect(listed.books).toHaveLength(1);
+    expect((await cli(dir, ['book', 'delete', 'default', '--force'])).err).toContain('last book');
+  });
+
+  it('records edits as the app does, for MistVault', async () => {
+    const dir = await seeded();
+    const { entries } = await json(dir, ['entries']);
+    await json(dir, ['delete', entries[0].id.slice(0, 8)]);
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
+    const db = new DatabaseSync(join(dir, 'books.sqlite'));
+    const value = (key: string) => JSON.parse(String(db.prepare('SELECT value FROM storage WHERE key = ?').get(key)?.value));
+    const records = value('tc-books:vault-metadata-v1').records as { kind: string; id: string; deleted: boolean }[];
+    db.close();
+    expect(records.find((record) => record.kind === 'entry' && record.id === entries[0].id)).toMatchObject({ deleted: true });
+    expect(records.find((record) => record.kind === 'entry' && record.id === entries[1].id)).toMatchObject({ deleted: false });
+  });
+
+  it('opens a library of tc-books 0.1 with its books and entries', async () => {
+    const dir = tempDir();
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
+    const db = new DatabaseSync(join(dir, 'books.sqlite'));
+    const entry = { id: 'old-entry', date: '2026-01-02', description: 'Old', lines: [{ accountId: 'food', debit: 10, credit: 0 }, { accountId: 'cash', debit: 0, credit: 10 }], source: 'manual', createdAt: '2026-01-02T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' };
+    db.exec(`
+      CREATE TABLE books (id TEXT PRIMARY KEY, position INTEGER, json TEXT NOT NULL);
+      CREATE TABLE entries (id TEXT PRIMARY KEY, book_id TEXT NOT NULL, json TEXT NOT NULL);
+      CREATE TABLE accounts (book_id TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (book_id, id));
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      PRAGMA user_version = 1;
+    `);
+    db.prepare('INSERT INTO books VALUES (?, ?, ?)').run('b1', 1, JSON.stringify({ id: 'b1', name: 'Home', kind: 'household', createdAt: '2026-01-01T00:00:00.000Z' }));
+    db.prepare('INSERT INTO books VALUES (?, ?, ?)').run('b2', 2, JSON.stringify({ id: 'b2', name: 'Club', kind: 'circle', createdAt: '2026-01-01T00:00:00.000Z' }));
+    db.prepare('INSERT INTO entries VALUES (?, ?, ?)').run('old-entry', 'b1', JSON.stringify(entry));
+    db.prepare("INSERT INTO settings VALUES ('default-book', 'b2')").run();
+    db.close();
+    const listed = await json(dir, ['books']);
+    expect(listed.books.map((b: { id: string; name: string; entries: number }) => [b.id, b.name, b.entries])).toEqual([['b1', 'Home', 1], ['b2', 'Club', 0]]);
+    expect(listed.defaultBookId).toBe('b2');
+    expect((await json(dir, ['get', 'old-entry', '--book', 'Home'])).entry).toEqual(entry);
   });
 
   it('accepts global options before the command', async () => {
@@ -105,9 +155,9 @@ describe('basics', () => {
     const out: string[] = [];
     const code = await run(['--json', '--dir', dir, 'books'], makeIo(dir, '', out, []));
     expect(code).toBe(0);
-    expect(JSON.parse(out.join('')).books).toHaveLength(1);
+    expect(JSON.parse(out.join('')).books).toHaveLength(2);
     const bad = await cli(dir, ['--dir', '', 'books']);
-    expect(bad.code).toBe(1);
+    expect(bad.code).toBe(2);
   });
 
   it('refuses a library from a newer version', async () => {
@@ -183,7 +233,7 @@ describe('entries', () => {
     expect(income.lines[0].accountId).toBe('cash');
     expect((await cli(dir, ['expense', '100', 'salary'])).err).toContain('must be an expense');
     expect((await cli(dir, ['income', '100', 'food'])).err).toContain('must be a revenue');
-    expect((await cli(dir, ['expense', '-5', 'food'])).code).toBe(1);
+    expect((await cli(dir, ['expense', '-5', 'food'])).code).toBe(2);
   });
 
   it('lists, shows, edits and deletes entries by id prefix', async () => {
@@ -247,28 +297,20 @@ describe('reports', () => {
 });
 
 describe('export and import', () => {
-  function bundleOf(dir: string, file: string) {
-    const bundle = JSON.parse(readFileSync(join(dir, file), 'utf8'));
-    delete bundle.exportedAt;
-    return bundle;
-  }
-
-  it('round-trips through a file into a fresh library', async () => {
+  it('round-trips through a file, as the app imports it', async () => {
     const dir = await seeded();
     await cli(dir, ['account', 'add', '190', 'Prepaid', '--type', 'asset']);
     await cli(dir, ['book', 'add', 'Club', '--kind', 'circle']);
     const exported = await cli(dir, ['export', 'all.json']);
-    expect(exported.out).toBe('Exported 2 books (2 entries) to all.json\n');
+    expect(exported.out).toBe('Exported 3 books (2 entries) to all.json\n');
 
     const other = tempDir();
     writeFileSync(join(other, 'in.json'), readFileSync(join(dir, 'all.json')));
     const imported = await json(other, ['import', 'in.json']);
-    expect(imported).toEqual({ booksCreated: 2, entriesAdded: 2, entriesUpdated: 0, entriesSkipped: 0, accountsChanged: 1 });
-    await cli(other, ['export', 'again.json']);
-    expect(bundleOf(other, 'again.json')).toEqual(bundleOf(dir, 'all.json'));
-    expect((await json(other, ['books'])).books.map((b: { kind: string }) => b.kind)).toEqual(['household', 'circle']);
-    // only book becomes default, several books do not
-    expect((await json(other, ['books'])).defaultBookId).toBeNull();
+    // The default book of both merges; the others are new books with ids of their own, as in the app.
+    expect(imported).toEqual({ booksCreated: 2, booksMerged: 1, entriesAdded: 2, entriesUpdated: 0, entriesSkipped: 0, accountsChanged: 1 });
+    expect((await json(other, ['import', 'in.json']))).toMatchObject({ booksCreated: 0, booksMerged: 3, entriesAdded: 0 });
+    expect((await json(other, ['books'])).books.map((b: { name: string; kind: string }) => [b.name, b.kind])).toEqual([['家計', 'household'], ['Home', 'household'], ['Club', 'circle']]);
   });
 
   it('exports one book and writes to standard output', async () => {
@@ -280,14 +322,6 @@ describe('export and import', () => {
     expect(bundle.v).toBe(2);
     expect(bundle.books).toHaveLength(1);
     expect(bundle.books[0].book.name).toBe('Home');
-  });
-
-  it('makes a single imported book the default', async () => {
-    const dir = await seeded();
-    const bundle = (await cli(dir, ['export', '-'])).out;
-    const other = tempDir();
-    await cli(other, ['import', '-'], bundle);
-    expect((await json(other, ['books'])).defaultBookId).not.toBeNull();
   });
 
   it('merges by updatedAt and never deletes', async () => {
@@ -331,7 +365,7 @@ describe('export and import', () => {
       exportedAt: '2026-01-01T00:00:00.000Z',
     };
     const result = await json(other, ['import', '-'], JSON.stringify(v1));
-    expect(result).toEqual({ booksCreated: 1, entriesAdded: 1, entriesUpdated: 0, entriesSkipped: 2, accountsChanged: 0 });
+    expect(result).toEqual({ booksCreated: 0, booksMerged: 1, entriesAdded: 1, entriesUpdated: 0, entriesSkipped: 2, accountsChanged: 0 });
     expect((await json(other, ['books'])).books[0].id).toBe('default');
     expect((await cli(other, ['import', '-'], '{"v":3}')).code).toBe(1);
   });
@@ -374,7 +408,9 @@ describe('mcp', () => {
     const byId = (id: number) => replies.find((reply) => reply.id === id);
     expect(byId(1).result.protocolVersion).toBe('2025-06-18');
     expect(byId(1).result.serverInfo.name).toBe('tc-books');
-    expect(byId(2).result.tools.map((tool: { name: string }) => tool.name)).toEqual(['add_journal_entry', 'get_report', 'list_accounts', 'list_books']);
+    expect(byId(2).result.tools.map((tool: { name: string }) => tool.name)).toEqual([
+      'add_journal_entry', 'delete_journal_entry', 'get_report', 'list_accounts', 'list_books', 'list_journal_entries', 'update_journal_entry',
+    ]);
     expect(byId(3).result.structuredContent.entry.description).toBe('Lunch');
     expect(byId(4).result.structuredContent.totalExpense).toBe(900);
     expect(byId(5).error.code).toBe(-32602);
@@ -385,6 +421,68 @@ describe('mcp', () => {
     expect(byId(9).error.code).toBe(-32600);
     expect(replies.some((reply) => reply.id === undefined)).toBe(false);
 
-    expect((await json(dir, ['entries'])).entries).toHaveLength(1);
+    expect((await json(dir, ['entries', '--book', 'Home'])).entries).toHaveLength(1);
+  });
+});
+
+describe('mcp access and history', () => {
+  async function call(dir: string, calls: [string, Record<string, unknown>][]): Promise<any[]> {
+    const input = new PassThrough();
+    const out: string[] = [];
+    const done = run(['--dir', dir, 'mcp'], { ...makeIo(dir, '', out, []), stdinStream: input });
+    calls.forEach(([name, args], index) => input.write(`${JSON.stringify({ jsonrpc: '2.0', id: index + 1, method: 'tools/call', params: { name, arguments: args } })}\n`));
+    input.end();
+    expect(await done).toBe(0);
+    return out.join('').split('\n').filter(Boolean).map((line) => JSON.parse(line).result);
+  }
+  const lines = [{ accountId: 'dining', debit: 900, credit: 0 }, { accountId: 'cash', debit: 0, credit: 900 }];
+
+  it('allows what the scope of each book allows', async () => {
+    const dir = tempDir();
+    const [added] = await call(dir, [['add_journal_entry', { bookId: 'default', date: '2026-03-02', description: 'Lunch', lines }]]);
+    const id = added.structuredContent.entry.id;
+    // The default scope reads and adds, as tc-books 0.1 did.
+    const [denied] = await call(dir, [['update_journal_entry', { bookId: 'default', entryId: id, description: 'x' }]]);
+    expect(denied.isError).toBe(true);
+    expect(denied.content[0].text).toContain('tc-books mcp access default');
+
+    expect((await json(dir, ['mcp', 'access', 'default', 'destructive'])).books).toEqual([{ id: 'default', name: '家計', scope: 'destructive' }]);
+    const [edited, refused] = await call(dir, [
+      ['update_journal_entry', { bookId: 'default', entryId: id, description: 'Dinner' }],
+      ['add_journal_entry', { bookId: 'default', date: '2026-03-02', description: 'More', lines }],
+    ]);
+    expect(edited.structuredContent.entry.description).toBe('Dinner');
+    expect(refused.isError).toBe(true);
+
+    await json(dir, ['mcp', 'access', 'default', 'all']);
+    const [listed, deleted] = await call(dir, [
+      ['list_journal_entries', { bookId: 'default' }],
+      ['delete_journal_entry', { bookId: 'default', entryId: id }],
+    ]);
+    expect(listed.structuredContent.total).toBe(1);
+    expect(deleted.structuredContent.deleted.id).toBe(id);
+
+    await json(dir, ['mcp', 'access', 'default', 'none']);
+    const [books, read] = await call(dir, [['list_books', {}], ['list_journal_entries', { bookId: 'default' }]]);
+    expect(books.structuredContent.books).toEqual([]);
+    expect(read.isError).toBe(true);
+    expect((await cli(dir, ['mcp', 'access', 'default', 'everything'])).code).toBe(1);
+  });
+
+  it('keeps the history of MCP changes and undoes them', async () => {
+    const dir = tempDir();
+    await json(dir, ['mcp', 'access', 'default', 'all']);
+    const [added] = await call(dir, [['add_journal_entry', { bookId: 'default', date: '2026-03-02', description: 'Lunch', lines }]]);
+    const id = added.structuredContent.entry.id;
+    await call(dir, [['update_journal_entry', { bookId: 'default', entryId: id, description: 'Dinner' }], ['delete_journal_entry', { bookId: 'default', entryId: id }]]);
+    const history = await json(dir, ['mcp', 'history']);
+    expect(history.changes.map((change: { tool: string; change: number }) => [change.change, change.tool])).toEqual([
+      [3, 'delete_journal_entry'], [2, 'update_journal_entry'], [1, 'add_journal_entry'],
+    ]);
+    await json(dir, ['mcp', 'undo', '3']);
+    expect((await json(dir, ['get', id])).entry.description).toBe('Dinner');
+    await json(dir, ['mcp', 'undo', '2']);
+    expect((await json(dir, ['get', id])).entry.description).toBe('Lunch');
+    expect((await cli(dir, ['mcp', 'undo', '2'])).err).toContain('cannot be undone');
   });
 });

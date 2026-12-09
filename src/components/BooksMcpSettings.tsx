@@ -5,17 +5,18 @@ import { entryDebitTotal } from "../lib/journal";
 import { useLocale } from "../lib/locale";
 import { isMcpAccessStorageKey, loadMcpPermissions, mcpBookKey, MCP_SCOPES, saveMcpScope, type McpScope, type McpScopes } from "../lib/mcpAccess";
 import { currentBooksMcp, disableBooksMcp, enableBooksMcp, pairBooksMcp } from "../lib/mcpProvider";
-import { getActiveBook, loadBooks, loadMcpJournalHistory, subscribeBooks, undoMcpEntry } from "../lib/store";
+import { getActiveBook, loadBooks, loadMcpJournalHistory, subscribeBooks, undoMcpChange } from "../lib/store";
 
 export const booksMcpLabels = {
   ja: {
     description: "mistl との接続で共有する帳簿とアクセス範囲を選べます。",
     permissions: "帳簿ごとのアクセス",
     permissionsHint: "書き込みと削除の承認は mistl で行います。ここでは、帳簿ごとにその承認を適用する範囲を選べます。",
-    scopes: { none: "アクセスなし", read: "読み取りのみ", gateway: "mistl で承認した範囲", write: "読み取りと承認済みの書き込み", destructive: "読み取りと承認済みの削除" },
+    scopes: { none: "アクセスなし", read: "読み取りのみ", gateway: "mistl で承認した範囲", write: "読み取りと承認済みの追加", destructive: "読み取りと承認済みの編集・削除" },
     scopeFailed: "アクセス範囲を保存できませんでした。もう一度お試しください。",
     history: "このブラウザーの操作履歴", historyFailed: "操作履歴を読み込めませんでした。", noHistory: "まだ接続先からの変更はありません。",
-    add_journal_entry: "仕訳を追加", undo: "追加を取り消す", undone: "取り消し済み", undoFailed: "仕訳の追加を取り消せませんでした。仕訳の現在の状態を確認してください。",
+    add_journal_entry: "仕訳を追加", update_journal_entry: "仕訳を編集", delete_journal_entry: "仕訳を削除",
+    undo: "追加を取り消す", undoUpdate: "編集を取り消す", undoDelete: "削除を取り消す", undone: "取り消し済み", undoFailed: "操作を取り消せませんでした。仕訳の現在の状態を確認してください。",
     pairingHint: "mistl mcp pair に表示されたワンタイムコードを入力してください。",
     enable: "MCP を有効にする", disable: "MCP を無効にする", code: "ワンタイムコード",
     pair: "ペアリング", unpair: "ペアリングを解除", enableFailed: "MCP を有効にできませんでした。ページを再読み込みして、もう一度有効にしてください。",
@@ -28,10 +29,11 @@ export const booksMcpLabels = {
     description: "Choose which books to share with mistl and what the connection can access.",
     permissions: "Access by book",
     permissionsHint: "Approve writes and deletions in mistl. Choose which of those permissions apply to each book here.",
-    scopes: { none: "No access", read: "Read only", gateway: "Permissions approved in mistl", write: "Read and approved writes", destructive: "Read and approved deletions" },
+    scopes: { none: "No access", read: "Read only", gateway: "Permissions approved in mistl", write: "Read and approved additions", destructive: "Read and approved edits and deletions" },
     scopeFailed: "Could not save access. Try again.",
     history: "Activity on this browser", historyFailed: "Could not load activity.", noHistory: "No changes from the connection yet.",
-    add_journal_entry: "Added journal entry", undo: "Undo addition", undone: "Undone", undoFailed: "Could not undo the addition. Check the current journal entry.",
+    add_journal_entry: "Added journal entry", update_journal_entry: "Edited journal entry", delete_journal_entry: "Deleted journal entry",
+    undo: "Undo addition", undoUpdate: "Undo edit", undoDelete: "Undo deletion", undone: "Undone", undoFailed: "Could not undo the change. Check the current journal entry.",
     pairingHint: "Enter the one-time code shown by mistl mcp pair.",
     enable: "Enable MCP", disable: "Disable MCP", code: "One-time code",
     pair: "Pair", unpair: "Forget pairing", enableFailed: "Could not enable MCP. Reload the page and try enabling it again.",
@@ -44,10 +46,11 @@ export const booksMcpLabels = {
     description: "选择与 mistl 共享的账簿及其访问范围。",
     permissions: "各账簿的访问权限",
     permissionsHint: "请在 mistl 中批准写入和删除权限，然后在这里选择每本账簿适用的权限。",
-    scopes: { none: "禁止访问", read: "只读", gateway: "使用 mistl 批准的权限", write: "读取和已批准的写入", destructive: "读取和已批准的删除" },
+    scopes: { none: "禁止访问", read: "只读", gateway: "使用 mistl 批准的权限", write: "读取和已批准的新增", destructive: "读取和已批准的编辑与删除" },
     scopeFailed: "无法保存访问权限，请重试。",
     history: "此浏览器上的操作记录", historyFailed: "无法加载操作记录。", noHistory: "连接方尚未进行任何更改。",
-    add_journal_entry: "添加了分录", undo: "撤销添加", undone: "已撤销", undoFailed: "无法撤销添加，请检查当前分录。",
+    add_journal_entry: "添加了分录", update_journal_entry: "编辑了分录", delete_journal_entry: "删除了分录",
+    undo: "撤销添加", undoUpdate: "撤销编辑", undoDelete: "撤销删除", undone: "已撤销", undoFailed: "无法撤销该操作，请检查当前分录。",
     pairingHint: "请输入 mistl mcp pair 显示的一次性配对码。",
     enable: "启用 MCP", disable: "停用 MCP", code: "一次性配对码",
     pair: "配对", unpair: "解除配对", enableFailed: "无法启用 MCP。请重新加载页面，然后再次启用。",
@@ -67,7 +70,7 @@ function defaultScopes(): McpScopes {
 function readHistory(books: Book[]) {
   try {
     return books.flatMap(book => loadMcpJournalHistory(book).map(change => ({ book, ...change })))
-      .sort((a, b) => b.entry.createdAt.localeCompare(a.entry.createdAt));
+      .sort((a, b) => (b.at ?? b.entry.createdAt).localeCompare(a.at ?? a.entry.createdAt));
   } catch {
     return undefined;
   }
@@ -203,15 +206,15 @@ export function BooksMcpSettings() {
         {history?.length === 0 && <p>{copy.noHistory}</p>}
         {!!history?.length && (
           <ul class="settings-mcp-history">
-            {history.map(({ book, tool, entry, canUndo, undoneAt }) => (
-              <li key={JSON.stringify([book.id, entry.id])}>
-                <time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString(locale)}</time>
+            {history.map(({ book, tool, entry, canUndo, undoneAt, index, at }) => (
+              <li key={JSON.stringify([book.id, index])}>
+                <time dateTime={at ?? entry.createdAt}>{new Date(at ?? entry.createdAt).toLocaleString(locale)}</time>
                 <p>{book.name} · {copy[tool]} · {entry.date} · {yen.format(entryDebitTotal(entry))}</p>
                 {entry.description && <p>{entry.description}</p>}
                 {undoneAt && <p>{copy.undone} · <time dateTime={undoneAt}>{new Date(undoneAt).toLocaleString(locale)}</time></p>}
                 {canUndo && <button type="button" disabled={busy} onClick={() => void run("undoFailed", () => {
-                  if (!undoMcpEntry(book, entry.id)) throw new Error("Journal entry changed");
-                })}>{copy.undo}</button>}
+                  if (!undoMcpChange(book, index)) throw new Error("Journal entry changed");
+                })}>{tool === "update_journal_entry" ? copy.undoUpdate : tool === "delete_journal_entry" ? copy.undoDelete : copy.undo}</button>}
               </li>
             ))}
           </ul>

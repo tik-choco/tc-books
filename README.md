@@ -40,7 +40,7 @@ You can change the display language in **Settings**.
 
 ## Command line
 
-`tc-books` is also a command-line tool for keeping books in the terminal, exchanging data with the app, and serving the book tools over MCP. It needs Node.js 22.16 or later. See [docs/cli.md](docs/cli.md).
+`tc-books` is another interface to the same application. It keeps books in the terminal, exchanges backups with the app, syncs with the app on other devices through MistVault, and serves the book tools over MCP, all with the app's own code and data format. It needs Node.js 22.16 or later. See [docs/cli.md](docs/cli.md).
 
 ## Connect an MCP client through mistl
 

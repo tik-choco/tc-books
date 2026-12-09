@@ -10,6 +10,15 @@ import { ALL_STANDARD_CHARTS } from "./chart";
 import { calendarDate, entryDebitTotal, newEntryId, nowIso, validateEntry } from "./journalCore";
 import { incomeStatement, trialBalance } from "./reportsCore";
 
+export type McpScope = "none" | "read" | "write" | "destructive" | "gateway";
+
+/** Whether a per-book scope permits a tool of the given risk (the mistl grant is checked separately). */
+export function scopeAllows(scope: McpScope, risk: "read" | "write" | "destructive"): boolean {
+  if (scope === "none") return false;
+  if (risk === "read") return true;
+  return scope === "gateway" || scope === risk;
+}
+
 export interface BookRef {
   id: string;
   name: string;
@@ -26,6 +35,10 @@ export interface BooksData<B extends BookRef = BookRef> {
   entriesOf(book: B): JournalEntry[];
   /** false when the entry could not be saved. */
   appendEntry(book: B, entry: JournalEntry): boolean;
+  /** Replace the entry with the same id. false when it does not exist or could not be saved. */
+  updateEntry(book: B, next: JournalEntry): boolean;
+  /** false when the entry does not exist or could not be saved. */
+  deleteEntry(book: B, entryId: string): boolean;
 }
 
 export interface BooksToolSpec {
@@ -130,6 +143,95 @@ export function createBooksTools<B extends BookRef>(data: BooksData<B>, options:
       },
     },
     {
+      name: "list_journal_entries",
+      description: "List journal entries for a book, newest first, optionally filtered by date range (inclusive) or account. Returns the total match count before the limit. Read access is enough.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          bookId, from: date, to: date,
+          accountId: { type: "string", minLength: 1, description: "Only entries with a line on this account." },
+          limit: { type: "integer", minimum: 1, maximum: 500, default: 100 },
+        },
+        required: ["bookId"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      bookScoped: true,
+      run(args) {
+        const book = requireBook(args.bookId);
+        const from = args.from === undefined ? undefined : calendarDate(args.from);
+        const to = args.to === undefined ? undefined : calendarDate(args.to);
+        if (from && to && from > to) throw new Error("The start date must be on or before the end date.");
+        const accountId = args.accountId === undefined ? undefined : String(args.accountId);
+        const limit = args.limit === undefined ? 100 : Number(args.limit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error("limit must be an integer from 1 to 500.");
+        const matched = data.entriesOf(book)
+          .filter((entry) => (!from || entry.date >= from) && (!to || entry.date <= to) &&
+            (accountId === undefined || entry.lines.some((line) => line.accountId === accountId)))
+          .sort((a, b) => (a.date !== b.date ? (a.date < b.date ? 1 : -1) : a.createdAt === b.createdAt ? 0 : a.createdAt < b.createdAt ? 1 : -1));
+        return { bookId: book.id, entries: matched.slice(0, limit), total: matched.length };
+      },
+    },
+    {
+      name: "update_journal_entry",
+      description: "Edit an existing journal entry; only the given fields change (an empty memo removes it). Overwrites recorded data, but the change can be undone from the app's activity list while the entry is unchanged. Requires edit/delete permission for the book.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          bookId, entryId: { type: "string", minLength: 1, description: "Entry ID from list_journal_entries." }, date,
+          description: { type: "string", maxLength: 500 },
+          memo: { type: "string", maxLength: 2000 },
+          lines: { type: "array", minItems: 2, maxItems: 20, items: lineSchema },
+        },
+        required: ["bookId", "entryId"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+      bookScoped: true,
+      run(args) {
+        const book = requireBook(args.bookId);
+        const previous = data.entriesOf(book).find((entry) => entry.id === args.entryId);
+        if (!previous) throw new Error("Entry not found. Use list_journal_entries to find its ID.");
+        if (args.date === undefined && args.description === undefined && args.memo === undefined && args.lines === undefined) {
+          throw new Error("Specify at least one of date, description, memo or lines to change.");
+        }
+        const accounts = data.accountsOf(book).filter((account) => !account.archived);
+        const next: JournalEntry = { ...previous, updatedAt: nowIso() };
+        if (args.date !== undefined) next.date = calendarDate(args.date);
+        if (args.description !== undefined) next.description = String(args.description).trim();
+        if (args.memo !== undefined) {
+          const memo = String(args.memo).trim();
+          if (memo) next.memo = memo;
+          else delete next.memo;
+        }
+        if (args.lines !== undefined) next.lines = args.lines as unknown as JournalLine[];
+        const errors = validateEntry(next, (id) => accounts.find((account) => account.id === id));
+        if (!Number.isSafeInteger(entryDebitTotal(next))) errors.push("The debit total exceeds the supported whole-yen amount.");
+        if (errors.length) throw new Error(errors.join("\n"));
+        if (!data.updateEntry(book, next)) throw new Error("The journal entry could not be saved.");
+        return { bookId: book.id, entry: next, previous };
+      },
+    },
+    {
+      name: "delete_journal_entry",
+      description: "Delete a journal entry. The deletion can be undone from the app's activity list. Requires edit/delete permission for the book.",
+      inputSchema: {
+        type: "object",
+        properties: { bookId, entryId: { type: "string", minLength: 1, description: "Entry ID from list_journal_entries." } },
+        required: ["bookId", "entryId"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+      bookScoped: true,
+      run(args) {
+        const book = requireBook(args.bookId);
+        const entry = data.entriesOf(book).find((item) => item.id === args.entryId);
+        if (!entry) throw new Error("Entry not found. Use list_journal_entries to find its ID.");
+        if (!data.deleteEntry(book, entry.id)) throw new Error("The journal entry could not be deleted.");
+        return { bookId: book.id, deleted: entry };
+      },
+    },
+    {
       name: "get_report",
       description: "Get a trial balance with account balances, or an income statement. Dates are inclusive. Amounts are in whole yen.",
       inputSchema: {
@@ -155,5 +257,7 @@ export function createBooksTools<B extends BookRef>(data: BooksData<B>, options:
       },
     },
   ];
+  // NOTE: adding tools changes the catalog digest, so mistl approvals (grants)
+  // pinned to the old catalog must be renewed after upgrading.
   return tools.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }

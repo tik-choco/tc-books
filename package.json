@@ -9,9 +9,10 @@
   "scripts": {
     "dev": "vite --host",
     "build": "tsc -b && vite build && npm run build:cli",
-    "build:cli": "vite build --config cli/vite.config.ts",
+    "build:cli": "vite build --config cli/vite.config.ts && vite build --config cli/engine/vite.config.ts",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:e2e": "node --test --test-concurrency=1 scripts/e2e.mjs"
   },
   "dependencies": {
     "@tik-choco/mistai": "0.10.5",
@@ -20,6 +21,7 @@
     "@tik-choco/mistlib-web": "0.3.0",
     "@tik-choco/mistvault": "^0.3.1",
     "lucide-preact": "^0.577.0",
+    "playwright-core": "^1.65.2",
     "preact": "^10.29.3"
   },
   "devDependencies": {

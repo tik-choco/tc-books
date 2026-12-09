@@ -40,7 +40,7 @@ npm run build --if-present
 
 ## 命令行
 
-`tc-books` 也是一个命令行工具，可在终端中记账、与应用交换数据，并通过 MCP 提供账簿工具。需要 Node.js 22.16 或更高版本。详见 [docs/cli.md](docs/cli.md)（英文）。
+`tc-books` 是同一应用的另一个入口：可在终端中记账、与应用交换备份、通过 MistVault 与其他设备上的应用同步，并通过 MCP 提供账簿工具，全程使用应用自身的代码和数据格式。需要 Node.js 22.16 或更高版本。详见 [docs/cli.md](docs/cli.md)（英文）。
 
 ## 通过 mistl 连接 MCP 客户端
 

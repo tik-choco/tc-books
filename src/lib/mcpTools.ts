@@ -3,7 +3,7 @@ import { toolResult, toolRisk, type ToolDefinition, type ToolHandler, type ToolR
 import type { Book } from "../types";
 import { allAccounts } from "./accounts";
 import { createBooksTools } from "./mcpCore";
-import { appendMcpEntry, getActiveBookId, loadBooks, loadEntries } from "./store";
+import { appendMcpEntry, deleteMcpEntry, getActiveBookId, loadBooks, loadEntries, updateMcpEntry } from "./store";
 
 // The tool definitions and handlers live in mcpCore.ts (shared with the CLI's
 // `tc-books mcp`). This file wires them to the store and to access gating.
@@ -26,6 +26,8 @@ export function registerBooksTools(
     accountsOf: book => allAccounts(book),
     entriesOf: book => loadEntries(book.id),
     appendEntry: (book, entry) => appendMcpEntry(book, entry),
+    updateEntry: (book, next) => updateMcpEntry(book, next),
+    deleteEntry: (book, entryId) => deleteMcpEntry(book, entryId),
   }, { visible: book => allows(book, "read") });
 
   for (const spec of specs) {

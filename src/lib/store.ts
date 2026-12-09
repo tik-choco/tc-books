@@ -419,33 +419,51 @@ function withStorageRollback(keys: string[], update: () => void): void {
   }
 }
 
-interface McpJournalChange {
-  tool: "add_journal_entry";
+/**
+ * `entry` is the added entry, the new version for an update, or the removed
+ * entry for a delete. `previous` is the version before an update.
+ */
+export interface McpJournalChange {
+  tool: "add_journal_entry" | "update_journal_entry" | "delete_journal_entry";
   entry: JournalEntry;
+  previous?: JournalEntry;
+  at?: string;
   undoneAt?: string;
 }
+
+const MCP_JOURNAL_TOOLS: readonly string[] = ["add_journal_entry", "update_journal_entry", "delete_journal_entry"];
 
 function readMcpJournalHistory(key: string): McpJournalChange[] {
   const raw = localStorage.getItem(key);
   if (raw === null) return [];
   const history: unknown = JSON.parse(raw);
   if (!Array.isArray(history)) throw new Error("Invalid journal operation history");
-  return history.map(change => {
+  return history.map((change): McpJournalChange => {
     const entry = sanitizeEntry(change?.entry);
-    if (change?.tool !== "add_journal_entry" || !entry) throw new Error("Invalid journal operation");
-    return { tool: change.tool, entry, undoneAt: typeof change.undoneAt === "string" ? change.undoneAt : undefined };
+    const previous = change?.previous === undefined ? undefined : sanitizeEntry(change.previous);
+    if (!MCP_JOURNAL_TOOLS.includes(change?.tool) || !entry) throw new Error("Invalid journal operation");
+    if (change.tool === "update_journal_entry" && !previous) throw new Error("Invalid journal operation");
+    return {
+      tool: change.tool,
+      entry,
+      ...(previous ? { previous } : {}),
+      at: typeof change.at === "string" ? change.at : undefined,
+      undoneAt: typeof change.undoneAt === "string" ? change.undoneAt : undefined,
+    };
   });
 }
 
 function canUndoMcpChange(change: McpJournalChange, current: JournalEntry | undefined): boolean {
-  return !change.undoneAt && !!current && JSON.stringify(current) === JSON.stringify(change.entry);
+  if (change.undoneAt) return false;
+  if (change.tool === "delete_journal_entry") return !current;
+  return !!current && JSON.stringify(current) === JSON.stringify(change.entry);
 }
 
 export function loadMcpJournalHistory(book: Book) {
   const history = readMcpJournalHistory(mcpHistoryKey(book));
   if (!history.length) return [];
   const entries = new Map(readEntriesRaw(book.id).map(entry => [entry.id, entry]));
-  return history.reverse().map(change => ({ ...change, canUndo: canUndoMcpChange(change, entries.get(change.entry.id)) }));
+  return history.map((change, index) => ({ ...change, index, canUndo: canUndoMcpChange(change, entries.get(change.entry.id)) })).reverse();
 }
 
 function persistEntries(bookId: string, entries: JournalEntry[], history?: { key: string; changes: McpJournalChange[] }): boolean {
@@ -671,8 +689,7 @@ async function requestPersistentStorage(): Promise<void> {
   }
 }
 
-export function upsertEntry(entry: JournalEntry): void {
-  const bookId = getActiveBookId();
+export function upsertEntry(entry: JournalEntry, bookId = getActiveBookId()): boolean {
   const existing = readEntriesRaw(bookId);
   const idx = existing.findIndex((e) => e.id === entry.id);
   if (idx >= 0) {
@@ -680,7 +697,9 @@ export function upsertEntry(entry: JournalEntry): void {
   } else {
     existing.push(entry);
   }
-  if (persistEntries(bookId, existing)) void requestPersistentStorage();
+  const saved = persistEntries(bookId, existing);
+  if (saved) void requestPersistentStorage();
+  return saved;
 }
 
 function appendJournalEntry(bookId: string, entry: JournalEntry, history?: { key: string; changes: McpJournalChange[] }): boolean {
@@ -698,34 +717,66 @@ export function appendEntry(bookId: string, entry: JournalEntry): boolean {
 export function appendMcpEntry(book: Book, entry: JournalEntry): boolean {
   const key = mcpHistoryKey(book);
   const changes = readMcpJournalHistory(key);
-  changes.push({ tool: "add_journal_entry", entry });
+  changes.push({ tool: "add_journal_entry", entry, at: nowIso() });
   return appendJournalEntry(book.id, entry, { key, changes });
 }
 
-export function undoMcpEntry(book: Book, entryId: string): boolean {
+export function updateMcpEntry(book: Book, next: JournalEntry): boolean {
+  const key = mcpHistoryKey(book);
+  const changes = readMcpJournalHistory(key);
+  const entries = readEntriesRaw(book.id);
+  const index = entries.findIndex(item => item.id === next.id);
+  if (index < 0) return false;
+  changes.push({ tool: "update_journal_entry", entry: next, previous: entries[index], at: nowIso() });
+  const updated = entries.slice();
+  updated[index] = next;
+  return persistEntries(book.id, updated, { key, changes });
+}
+
+export function deleteMcpEntry(book: Book, entryId: string): boolean {
+  const key = mcpHistoryKey(book);
+  const changes = readMcpJournalHistory(key);
+  const entries = readEntriesRaw(book.id);
+  const removed = entries.find(item => item.id === entryId);
+  if (!removed) return false;
+  changes.push({ tool: "delete_journal_entry", entry: removed, at: nowIso() });
+  return persistEntries(book.id, entries.filter(item => item.id !== entryId), { key, changes });
+}
+
+/** Undo the change at `index` of the stored history (see loadMcpJournalHistory). */
+export function undoMcpChange(book: Book, index: number): boolean {
   const currentBook = loadBooks().find(item => item.id === book.id);
   if (currentBook?.createdAt !== book.createdAt || currentBook.roomId !== book.roomId) return false;
   const key = mcpHistoryKey(book);
   const changes = readMcpJournalHistory(key);
-  const change = changes.find(item => item.entry.id === entryId);
+  const change = changes[index];
+  if (!change) return false;
   const entries = readEntriesRaw(book.id);
-  if (!change || !canUndoMcpChange(change, entries.find(entry => entry.id === entryId))) return false;
+  const current = entries.find(entry => entry.id === change.entry.id);
+  if (!canUndoMcpChange(change, current)) return false;
+  let restored: JournalEntry[];
+  if (change.tool === "add_journal_entry") restored = entries.filter(entry => entry.id !== change.entry.id);
+  else if (change.tool === "update_journal_entry") restored = entries.map(entry => entry.id === change.entry.id ? change.previous! : entry);
+  else restored = [...entries, change.entry];
   change.undoneAt = nowIso();
-  return persistEntries(book.id, entries.filter(entry => entry.id !== entryId), { key, changes });
+  return persistEntries(book.id, restored, { key, changes });
 }
 
-export function deleteEntry(id: string): void {
-  const bookId = getActiveBookId();
+export function undoMcpEntry(book: Book, entryId: string): boolean {
+  const index = readMcpJournalHistory(mcpHistoryKey(book)).findIndex(item => item.tool === "add_journal_entry" && item.entry.id === entryId);
+  return index >= 0 && undoMcpChange(book, index);
+}
+
+export function deleteEntry(id: string, bookId = getActiveBookId()): boolean {
   const existing = readEntriesRaw(bookId);
-  persistEntries(bookId, existing.filter((e) => e.id !== id));
+  return persistEntries(bookId, existing.filter((e) => e.id !== id));
 }
 
 export function loadCustomAccounts(bookId = getActiveBookId()): Account[] {
   return readAccountsRaw(bookId);
 }
 
-export function upsertCustomAccount(account: Account): void {
-  const bookId = getActiveBookId();
+export function upsertCustomAccount(account: Account, bookId = getActiveBookId()): void {
   const existing = readAccountsRaw(bookId);
   const idx = existing.findIndex((a) => a.id === account.id);
   if (idx >= 0) {

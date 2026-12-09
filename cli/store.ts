@@ -1,32 +1,65 @@
-// The CLI's library: a SQLite file holding books, entries and custom accounts.
+// The CLI's library: the same data as the web app, stored the way the app
+// stores it. The app keeps everything in localStorage, so the library is a
+// SQLite table of the same keys and values, and the CLI runs the app's own
+// store (src/lib/store.ts) on it. Edits therefore record the same vault
+// metadata (revisions, deletions) as edits in the app, and MistVault merges
+// them the same way (cli/sync.ts).
 
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync as Database } from 'node:sqlite';
-import type { Account, BookBackup, JournalEntry } from '../src/types.ts';
-import { sortEntries } from '../src/lib/bundle.ts';
+import { newBookRoom } from '../src/lib/bookRoom.ts';
+import * as app from '../src/lib/store.ts';
+import type { Account, Book, JournalEntry } from '../src/types.ts';
 
-export type BookRecord = BookBackup['book'];
-
-const VERSION = 1;
+/** 1: tables of books, entries and accounts (tc-books 0.1). 2: the app's localStorage. */
+const VERSION = 2;
 
 // Loaded through process.getBuiltinModule so bundlers and test runners never have to resolve node:sqlite.
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
 
+export interface Library {
+  /** The app's localStorage, kept in the library. */
+  storage: Storage;
+  /** Every key and value, for syncing with a browser. */
+  snapshot(): Map<string, string>;
+  /** Runs `work` as one transaction, so commands that run at the same time keep each other's edits. */
+  transact<T>(work: () => T): T;
+  /** The same for work that awaits; nothing else may use the library in this process meanwhile. */
+  transactAsync<T>(work: () => Promise<T>): Promise<T>;
+  close(): void;
+}
+
 export interface Store {
-  listBooks(): BookRecord[];
-  putBook(book: BookRecord): void;
+  library: Library;
+  listBooks(): Book[];
+  /** The book used when --book is not given: the app's selected book. */
+  activeBookId(): string;
+  setActiveBook(id: string): void;
+  createBook(name: string, kind: Book['kind']): Book;
+  updateBook(book: Book): void;
   deleteBook(id: string): void;
   entries(bookId: string): JournalEntry[];
   putEntry(bookId: string, entry: JournalEntry): void;
-  deleteEntry(id: string): void;
+  deleteEntry(bookId: string, id: string): void;
   customAccounts(bookId: string): Account[];
   putAccount(bookId: string, account: Account): void;
-  getSetting(key: string): string | undefined;
-  setSetting(key: string, value: string): void;
-  deleteSetting(key: string): void;
   transact<T>(work: () => T): T;
+  transactAsync<T>(work: () => Promise<T>): Promise<T>;
   close(): void;
+}
+
+async function beginAsync<T>(db: Database, work: () => Promise<T>): Promise<T> {
+  if (db.isTransaction) return work();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = await work();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 function begin<T>(db: Database, work: () => T): T {
@@ -42,23 +75,38 @@ function begin<T>(db: Database, work: () => T): T {
   }
 }
 
-export function openStore(dir: string): Store {
+/** Library version 1 becomes the app's keys, as if an older app had written them; the app upgrades them from there. */
+function migrateV1(db: Database): void {
+  const rows = (sql: string, ...args: string[]) => db.prepare(sql).all(...args).map((row) => JSON.parse(String(row.json)));
+  const books = rows('SELECT json FROM books ORDER BY position, id') as Pick<Book, 'id' | 'name' | 'kind' | 'createdAt'>[];
+  const put = db.prepare('INSERT OR REPLACE INTO storage (key, value) VALUES (?, ?)');
+  if (books.length) {
+    const active = db.prepare("SELECT value FROM settings WHERE key = 'default-book'").get()?.value;
+    const registry = books.map((book) => ({ ...book, roomId: newBookRoom(), shared: false }));
+    put.run('tc-books:books-v1', JSON.stringify({ v: 1, books: registry, activeBookId: books.some((book) => book.id === active) ? active : books[0].id }));
+    for (const { id } of books) {
+      put.run(`tc-books:journal-v1:${id}`, JSON.stringify({ v: 1, entries: rows('SELECT json FROM entries WHERE book_id = ?', id) }));
+      put.run(`tc-books:accounts-v1:${id}`, JSON.stringify({ v: 1, accounts: rows('SELECT json FROM accounts WHERE book_id = ? ORDER BY id', id) }));
+    }
+  }
+  db.exec('DROP TABLE IF EXISTS entries; DROP TABLE IF EXISTS accounts; DROP TABLE IF EXISTS books; DROP TABLE IF EXISTS settings;');
+}
+
+export function openLibrary(dir: string): Library {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(dir, 'books.sqlite'));
   try {
     db.exec('PRAGMA busy_timeout = 10000');
-    const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
-    if (version > VERSION) throw new Error('This library was made by a newer version of tc-books');
-    if (version < VERSION) {
+    const version = () => Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+    if (version() > VERSION) throw new Error('This library was made by a newer version of tc-books');
+    if (version() < VERSION) {
       begin(db, () => {
-        db.exec(`
-          CREATE TABLE IF NOT EXISTS books (id TEXT PRIMARY KEY, position INTEGER, json TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, book_id TEXT NOT NULL, json TEXT NOT NULL);
-          CREATE INDEX IF NOT EXISTS entries_book ON entries (book_id);
-          CREATE TABLE IF NOT EXISTS accounts (book_id TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (book_id, id));
-          CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-          PRAGMA user_version = ${VERSION};
-        `);
+        // Another command may have been faster.
+        const current = version();
+        if (current >= VERSION) return;
+        db.exec('CREATE TABLE IF NOT EXISTS storage (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+        if (current === 1) migrateV1(db);
+        db.exec(`PRAGMA user_version = ${VERSION}`);
       });
     }
   } catch (error) {
@@ -66,52 +114,96 @@ export function openStore(dir: string): Store {
     throw error;
   }
 
-  const json = (row: Record<string, unknown>) => JSON.parse(String(row.json));
+  const get = db.prepare('SELECT value FROM storage WHERE key = ?');
+  const set = db.prepare('INSERT INTO storage (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  const remove = db.prepare('DELETE FROM storage WHERE key = ?');
+  const keyAt = db.prepare('SELECT key FROM storage ORDER BY key LIMIT 1 OFFSET ?');
+  const count = db.prepare('SELECT COUNT(*) AS n FROM storage');
+  const all = db.prepare('SELECT key, value FROM storage');
+
+  const storage: Storage = {
+    getItem: (key) => {
+      const row = get.get(String(key));
+      return row ? String(row.value) : null;
+    },
+    setItem: (key, value) => void set.run(String(key), String(value)),
+    removeItem: (key) => void remove.run(String(key)),
+    clear: () => void db.exec('DELETE FROM storage'),
+    key: (index) => {
+      const row = keyAt.get(index);
+      return row ? String(row.key) : null;
+    },
+    get length() {
+      return Number(count.get()?.n ?? 0);
+    },
+  };
 
   return {
-    listBooks: () => db.prepare('SELECT json FROM books ORDER BY position, id').all().map(json) as BookRecord[],
-    putBook(book) {
-      const record: BookRecord = { id: book.id, name: book.name, kind: book.kind, createdAt: book.createdAt };
-      db.prepare(
-        `INSERT INTO books (id, position, json) VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM books), ?)
-         ON CONFLICT(id) DO UPDATE SET json = excluded.json`,
-      ).run(record.id, JSON.stringify(record));
+    storage,
+    snapshot: () => new Map(all.all().map((row) => [String(row.key), String(row.value)])),
+    transact: (work) => begin(db, work),
+    transactAsync: (work) => beginAsync(db, work),
+    close: () => db.close(),
+  };
+}
+
+let windowInstalled = false;
+
+/**
+ * Lets the app's modules run here: their localStorage is the library, and
+ * `window` is just an event target (the app notifies its views through it).
+ */
+export function useLibrary(library: Library): void {
+  Object.defineProperty(globalThis, 'localStorage', { value: library.storage, configurable: true, writable: true });
+  if (!windowInstalled && typeof (globalThis as { window?: unknown }).window === 'undefined') {
+    const events = new EventTarget();
+    Object.defineProperty(globalThis, 'window', {
+      value: Object.assign(globalThis, {
+        addEventListener: events.addEventListener.bind(events),
+        removeEventListener: events.removeEventListener.bind(events),
+        dispatchEvent: events.dispatchEvent.bind(events),
+      }),
+      configurable: true,
+      writable: true,
+    });
+    windowInstalled = true;
+  }
+}
+
+export function openStore(dir: string): Store {
+  const library = openLibrary(dir);
+  useLibrary(library);
+  const requireSaved = (saved: boolean) => {
+    if (!saved) throw new Error('The change could not be saved');
+  };
+  return {
+    library,
+    listBooks: () => app.loadBooks(),
+    activeBookId: () => app.getActiveBookId(),
+    setActiveBook: (id) => app.setActiveBook(id),
+    createBook(name, kind) {
+      const book = app.createBook(name, kind);
+      if (!app.loadBooks().some((item) => item.id === book.id)) throw new Error('The book could not be created');
+      return book;
+    },
+    updateBook(book) {
+      const current = app.loadBooks().find((item) => item.id === book.id);
+      if (!current) throw new Error(`No such book: ${book.id}`);
+      if (current.name !== book.name) app.renameBook(book.id, book.name);
+      if (current.kind !== book.kind) app.updateBookKind(book.id, book.kind);
     },
     deleteBook(id) {
-      begin(db, () => {
-        db.prepare('DELETE FROM entries WHERE book_id = ?').run(id);
-        db.prepare('DELETE FROM accounts WHERE book_id = ?').run(id);
-        db.prepare('DELETE FROM books WHERE id = ?').run(id);
-      });
+      if (app.loadBooks().length <= 1) throw new Error('The last book cannot be deleted');
+      app.deleteBook(id);
+      if (app.loadBooks().some((book) => book.id === id)) throw new Error('This book cannot be deleted now; it is still being moved to its new room');
     },
-    entries: (bookId) => sortEntries(db.prepare('SELECT json FROM entries WHERE book_id = ?').all(bookId).map(json) as JournalEntry[]),
-    putEntry(bookId, entry) {
-      db.prepare(
-        `INSERT INTO entries (id, book_id, json) VALUES (?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET book_id = excluded.book_id, json = excluded.json`,
-      ).run(entry.id, bookId, JSON.stringify(entry));
-    },
-    deleteEntry(id) {
-      db.prepare('DELETE FROM entries WHERE id = ?').run(id);
-    },
-    customAccounts: (bookId) => db.prepare('SELECT json FROM accounts WHERE book_id = ? ORDER BY id').all(bookId).map(json) as Account[],
-    putAccount(bookId, account) {
-      db.prepare(
-        `INSERT INTO accounts (book_id, id, json) VALUES (?, ?, ?)
-         ON CONFLICT(book_id, id) DO UPDATE SET json = excluded.json`,
-      ).run(bookId, account.id, JSON.stringify(account));
-    },
-    getSetting(key) {
-      const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
-      return row ? String(row.value) : undefined;
-    },
-    setSetting(key, value) {
-      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
-    },
-    deleteSetting(key) {
-      db.prepare('DELETE FROM settings WHERE key = ?').run(key);
-    },
-    transact: (work) => begin(db, work),
-    close: () => db.close(),
+    entries: (bookId) => app.loadEntries(bookId),
+    putEntry: (bookId, entry) => requireSaved(app.upsertEntry(entry, bookId)),
+    deleteEntry: (bookId, id) => requireSaved(app.deleteEntry(id, bookId)),
+    customAccounts: (bookId) => app.loadCustomAccounts(bookId),
+    putAccount: (bookId, account) => app.upsertCustomAccount(account, bookId),
+    transact: (work) => library.transact(work),
+    transactAsync: (work) => library.transactAsync(work),
+    close: () => library.close(),
   };
 }

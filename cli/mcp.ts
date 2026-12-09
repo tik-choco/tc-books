@@ -1,14 +1,49 @@
 import { createInterface } from 'node:readline';
+import { toolRisk } from '@tik-choco/mistlib-mcp/mcp';
 import { mergeAccounts } from '../src/lib/chart.ts';
-import { createBooksTools } from '../src/lib/mcpCore.ts';
-import { VERSION } from './command.ts';
+import { createBooksTools, scopeAllows } from '../src/lib/mcpCore.ts';
+import type { McpScope } from '../src/lib/mcpCore.ts';
+import { appendMcpEntry, deleteMcpEntry, loadMcpJournalHistory, undoMcpChange, updateMcpEntry } from '../src/lib/store.ts';
+import type { Book } from '../src/types.ts';
+import { BOOK_OPTION, find, opt, selectBook, table, VERSION, yen } from './command.ts';
 import type { Command } from './command.ts';
 import type { Store } from './store.ts';
 
 export const MCP_HELP = `MCP
   mcp                                  Serve the book tools over standard input and output (MCP, JSON-RPC lines)
+  mcp access [<book> <scope>]          Show, or set, what MCP clients may do with a book:
+                                       none, read, write (read and add), destructive (read, edit and delete), all
+  mcp history [--book <book>]          Changes made through MCP, newest first
+  mcp undo <change> [--book <book>]    Undo a change of "mcp history" while the entry is as it left it
 
-To use it, register "tc-books mcp" as a stdio server in an MCP client. Unlike the app, the CLI does not ask before it changes anything.`;
+Register "tc-books mcp" as a stdio server in an MCP client. The scopes are those of the app's MCP settings,
+kept for the CLI's library: a book that was never set allows read and write. Unlike the app, the CLI does
+not ask before each change; that is up to the client.`;
+
+/** Scopes of the CLI's MCP, by book. Kept in the library, apart from the app's pairing-bound scopes. */
+const ACCESS_KEY = 'tc-books:cli-mcp-access-v1';
+const CLI_SCOPES = ['none', 'read', 'write', 'destructive', 'all'] as const;
+type CliScope = typeof CLI_SCOPES[number];
+/** As tc-books 0.1 served every book with read and add. */
+const DEFAULT_SCOPE: CliScope = 'write';
+
+const bookKey = (book: Book) => JSON.stringify([book.id, book.roomId, book.createdAt]);
+
+function readAccess(): Record<string, CliScope> {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(ACCESS_KEY) ?? '{}');
+    if (!value || typeof value !== 'object') return {};
+    return Object.fromEntries(Object.entries(value).filter((pair): pair is [string, CliScope] => CLI_SCOPES.includes(pair[1])));
+  } catch {
+    return {};
+  }
+}
+
+export function scopeOf(book: Book): CliScope {
+  return readAccess()[bookKey(book)] ?? DEFAULT_SCOPE;
+}
+
+const appScope = (scope: CliScope): McpScope => (scope === 'all' ? 'gateway' : scope);
 
 const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
@@ -49,16 +84,16 @@ function checkArguments(schema: Json, args: Json): void {
 }
 
 export async function serveMcp(store: Store, input: NodeJS.ReadableStream, send: (message: object) => void): Promise<void> {
-  const tools = createBooksTools({
+  const tools = createBooksTools<Book>({
     listBooks: () => store.listBooks(),
-    activeBookId: () => store.getSetting('default-book') ?? null,
+    activeBookId: () => store.activeBookId(),
     accountsOf: (book) => mergeAccounts(book.kind, store.customAccounts(book.id)),
     entriesOf: (book) => store.entries(book.id),
-    appendEntry(book, entry) {
-      store.transact(() => store.putEntry(book.id, entry));
-      return true;
-    },
-  });
+    // The app's MCP history, so that "mcp history" and "mcp undo" work as in the app.
+    appendEntry: (book, entry) => appendMcpEntry(book, entry),
+    updateEntry: (book, next) => updateMcpEntry(book, next),
+    deleteEntry: (book, entryId) => deleteMcpEntry(book, entryId),
+  }, { visible: (book) => scopeOf(book) !== 'none' });
 
   const reply = (id: unknown, result: object) => ({ jsonrpc: '2.0', id, result });
   const fail = (id: unknown, code: number, message: string) => ({ jsonrpc: '2.0', id, error: { code, message } });
@@ -88,7 +123,16 @@ export async function serveMcp(store: Store, input: NodeJS.ReadableStream, send:
         if (!isObject(args)) return fail(id, -32602, 'arguments must be an object');
         try {
           checkArguments(tool.inputSchema, args);
-          const result = tool.run(args);
+          // One transaction per call: other commands may change the library meanwhile.
+          const result = store.transact(() => {
+            if (tool.bookScoped) {
+              const book = store.listBooks().find((item) => item.id === args.bookId);
+              if (book && !scopeAllows(appScope(scopeOf(book)), toolRisk(tool.annotations))) {
+                throw new Error(`Access to this book is denied. Allow it with: tc-books mcp access ${book.id} <scope>`);
+              }
+            }
+            return tool.run(args);
+          });
           return reply(id, { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result });
         } catch (error) {
           return reply(id, { content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }], isError: true });
@@ -121,10 +165,54 @@ export async function serveMcp(store: Store, input: NodeJS.ReadableStream, send:
 export const MCP_COMMANDS: Record<string, Command> = {
   mcp: {
     args: [0, 0],
+    long: true,
     async run({ io, store }) {
       const input = io.stdinStream;
       if (!input) throw new Error('Standard input is not available');
       await serveMcp(store, input, (message) => io.stdout(`${JSON.stringify(message)}\n`));
+    },
+  },
+  'mcp access': {
+    args: [0, 2],
+    run({ store }, args) {
+      if (args.length === 1) throw new Error('Give a book and a scope, or neither');
+      if (args.length === 2) {
+        const [ref, value] = args;
+        const scope = CLI_SCOPES.find((item) => item === value);
+        if (!scope) throw new Error(`Unknown scope: ${value}. Use ${CLI_SCOPES.join(', ')}`);
+        const book = selectBook(store, ref);
+        localStorage.setItem(ACCESS_KEY, JSON.stringify({ ...readAccess(), [bookKey(book)]: scope }));
+      }
+      const books = store.listBooks().map((book) => ({ id: book.id, name: book.name, scope: scopeOf(book) }));
+      return { text: table(books.map((book) => [book.id, book.name, book.scope])), json: { books } };
+    },
+  },
+  'mcp history': {
+    args: [0, 0],
+    options: BOOK_OPTION,
+    run({ store }, _, values) {
+      const book = selectBook(store, opt(values, 'book'));
+      const changes = loadMcpJournalHistory(book);
+      const rows = changes.map((change) => [
+        String(change.index + 1), change.at ?? change.entry.createdAt, change.tool.replace('_journal_entry', ''), change.entry.id.slice(0, 8),
+        change.entry.date, change.entry.description, yen(change.entry.lines.reduce((sum, line) => sum + line.debit, 0)),
+        change.undoneAt ? 'undone' : change.canUndo ? '' : 'changed since',
+      ]);
+      return {
+        text: rows.length ? table(rows, [0, 6]) : `No changes through MCP in ${book.name}`,
+        json: { bookId: book.id, changes: changes.map((change) => ({ ...change, change: change.index + 1 })) },
+      };
+    },
+  },
+  'mcp undo': {
+    args: [1, 1],
+    options: BOOK_OPTION,
+    run({ store }, [ref], values) {
+      const book = selectBook(store, opt(values, 'book'));
+      const changes = loadMcpJournalHistory(book).map((change) => ({ ...change, id: String(change.index + 1) }));
+      const change = find(changes, ref, 'change');
+      if (!undoMcpChange(book, change.index)) throw new Error('This change cannot be undone: it was undone already, or the entry changed since');
+      return { text: `Undid change ${change.id} (${change.tool.replace('_journal_entry', '')} ${change.entry.description})`, json: { bookId: book.id, undone: change.index + 1 } };
     },
   },
 };

@@ -245,7 +245,7 @@ export const ENTRY_COMMANDS: Record<string, Command> = {
     run(ctx, [ref], values) {
       const { book } = openBook(ctx, values);
       const entry = find(ctx.store.entries(book.id), ref, 'entry');
-      ctx.store.deleteEntry(entry.id);
+      ctx.store.deleteEntry(book.id, entry.id);
       return { text: `Deleted ${describe(entry)}`, json: { bookId: book.id, deleted: entry } };
     },
   },

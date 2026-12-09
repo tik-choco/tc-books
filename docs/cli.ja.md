@@ -2,7 +2,9 @@
 
 # tc-books コマンドライン
 
-`tc-books` は、アプリと同じ複式簿記の帳簿をターミナルで扱うコマンドラインツールです。仕訳の追加と確認、レポートの表示、アプリとのバックアップのやり取り、MCP クライアント向けの帳簿ツールの提供ができます。帳簿はお使いのコンピューター上の専用ライブラリに保存され、オフラインで動作します。
+`tc-books` は、Web アプリや MCP と同じアプリケーションを、ターミナルから使うためのもう一つの入口です。仕訳の追加と確認、レポートの表示、アプリとのバックアップのやり取り、MistVault による他の端末のアプリとの同期、MCP クライアント向けの帳簿ツールの提供ができます。
+
+CLI はお使いのコンピューター上にライブラリを持ちます。ライブラリにはアプリ自身の localStorage のキーと値が入っていて、CLI はそれに対してアプリ自身のストアのコードを動かします。そのため、CLI での編集にも、アプリでの編集と同じ変更情報（レコードごとのリビジョンと削除マーカー）が記録され、両者をそのままマージできます。
 
 ## インストール
 
@@ -13,10 +15,12 @@ npm ci && npm run build && npm link
 tc-books --help
 ```
 
+`vault sync` 以外はオフラインで動作します。`vault sync` には Chrome、Edge、Chromium のいずれかが必要です（[MistVault で同期する](#mistvault-で同期する)を参照）。
+
 ## クイックスタート
 
 ```sh
-tc-books book add 家計
+tc-books books
 tc-books add 2026-03-01 給与 --debit bank=300,000 --credit salary=300000
 tc-books expense 1200 food --description スーパー
 tc-books entries
@@ -24,23 +28,29 @@ tc-books report income-statement --month 2026-03
 tc-books report balance-sheet
 ```
 
+新しいライブラリは、アプリを新しくインストールしたときと同じ状態から始まります。帳簿は「家計」（id は `default`、種別は household）が1冊だけあり、選択中の帳簿になっています。帳簿を増やすには `tc-books book add` を使います。
+
 ## ライブラリの場所
 
 ライブラリはディレクトリ内の `books.sqlite` です。既定は `$TC_BOOKS_DIR`、なければデータディレクトリ内の `tc-books` です（Linux は `$XDG_DATA_HOME` または `~/.local/share`、macOS は `~/Library/Application Support`、Windows は `%LOCALAPPDATA%`）。`--dir <path>` で別の場所を指定できます。相対パスはカレントディレクトリ基準です。新しい版の tc-books で作られたライブラリは開けません。
 
+別々のテーブルを使っていた tc-books CLI 0.1 のライブラリは、最初に開いたときに自動で変換されます。帳簿の id、仕訳、独自の科目、既定の帳簿はそのまま引き継がれます。
+
 ## 帳簿の選び方
 
-1つの帳簿を扱うコマンドは `--book <book>` を受け付けます。省略すると `tc-books book use` で選んだ帳簿、なければ唯一の帳簿を使います。帳簿・仕訳・科目は id か id の先頭4文字以上で指定できます。帳簿は名前、科目は科目コードでも指定できます。
+1つの帳簿を扱うコマンドは `--book <book>` を受け付けます。省略すると `tc-books book use` で選んだ帳簿を使います。これはアプリで選択中の帳簿と同じものです。帳簿・仕訳・科目は id か id の先頭4文字以上で指定できます。帳簿は名前、科目は科目コードでも指定できます。
+
+最後の1冊は削除できません。
 
 ## コマンド一覧
 
 | コマンド | 内容 |
 | --- | --- |
-| `books` | 帳簿の一覧（`*` が既定） |
-| `book add <name> [--kind household\|circle\|business]` | 帳簿を作成（最初の1冊は既定になります） |
+| `books` | 帳簿の一覧（`*` が `--book` 省略時に使われる帳簿） |
+| `book add <name> [--kind household\|circle\|business]` | 帳簿を作成 |
 | `book rename <book> <name>` | 帳簿名を変更 |
 | `book kind <book> <kind>` | 帳簿の種別を変更 |
-| `book use <book>` | 既定の帳簿を選択 |
+| `book use <book>` | 選択中の帳簿を変更 |
 | `book delete <book> [--force]` | 帳簿と仕訳を削除（`--force` が必要） |
 | `accounts [--all] [--type T]` | 科目の一覧（アーカイブ済みは `--all` のとき） |
 | `account add <code> <name> --type T [--quick] [--payment]` | 科目を追加 |
@@ -60,25 +70,102 @@ tc-books report balance-sheet
 | `ledger <account> [--from D] [--to D]` | 1科目の元帳（残高つき） |
 | `export <file> [--book B]` | バックアップ JSON を書き出し（`--book` なしは全帳簿） |
 | `import <file>` | バックアップ JSON を取り込み（マージ） |
+| `vault status` | MistVault の設定を表示 |
+| `vault enable` / `vault disable` | MistVault をオン（新しいコード、または保存済みのコードで）／オフにする |
+| `vault code` | 他の端末のアプリに入力する秘密のコードを表示 |
+| `vault import <file>` | 他の端末のコードを使う（`-` で標準入力から読む） |
+| `vault room <auto\|room>` | 金庫を預かる mistl ノードのルームを選ぶ |
+| `vault sync [--watch] [--wait <seconds>]` | 1回同期する、または Ctrl+C まで同期し続ける |
 | `mcp` | 標準入出力で MCP ツールを提供 |
+| `mcp access [<book> <scope>]` | MCP クライアントに許す操作を帳簿ごとに表示／設定 |
+| `mcp history [--book B]` | MCP 経由の変更を新しい順に一覧 |
+| `mcp undo <change> [--book B]` | その変更を1件取り消す |
 
 日付は `YYYY-MM-DD` です。仕訳はアプリと同じ検証を受けます（貸借一致、存在しアーカイブされていない科目、正の整数円）。ファイルの代わりに `-` を渡すと標準入力から読み、標準出力に書き出します。
 
-## JSON 出力と終了コード
+## ヘルプ、JSON 出力、終了コード
 
-`--json`（コマンドの前でも可）を付けるとテキストの代わりに JSON を出力します。終了コードは成功が 0、エラーが 1 で、エラーは標準エラー出力に `tc-books: <メッセージ>` と表示されます。
+`--json`、`--dir`、`-h`/`--help` はコマンドの前に置くこともできます。`tc-books <command> --help` または `tc-books help <command>` で1つのコマンドのヘルプを表示します。`tc-books help --json` は全コマンドの引数とオプションを一覧にします。エージェントから使うときに便利です。
+
+`--json` を付けると、結果は標準出力に JSON で、エラーは標準エラー出力に `{"error", "exitCode"}` として出力されます。補足メッセージや進捗は常に標準エラー出力に出ます。
+
+| 終了コード | 意味 |
+| --- | --- |
+| 0 | 完了 |
+| 1 | 実行できなかった |
+| 2 | 使い方の誤り（不明なコマンドやオプション、引数の数の誤り） |
+
+## アプリとのファイルのやり取り
+
+`export` と `import` は、アプリの**設定 → JSON をエクスポート**／**JSON をインポート**とまったく同じです（MultiBookBundle v2 形式）。
+
+- アプリから CLI へ：アプリで書き出し、`tc-books import <file>` を実行します。
+- CLI からアプリへ：`tc-books export <file>` を実行し、アプリで読み込みます。
+
+取り込みは追加と更新だけで、削除はしません。帳簿は id で照合します。手元にない帳簿は新しい id で作られ、同じファイルをもう一度取り込むと、新しく作らずにその帳簿へマージされます。削除も引き継ぎたいときは [MistVault](#mistvault-で同期する) を使ってください。
+
+## MistVault で同期する
+
+MistVault は、帳簿を暗号化して mistl ノードに預け、他の端末のアプリと同期する仕組みです。設定はアプリと共通で、アプリの**設定 → バックアップ**に表示されるコードは CLI でも使え、CLI のコードもアプリで使えます。mistl ノードがオンラインである必要があります。
+
+設定の手順は2通りあります。
+
+1. `tc-books vault enable` を実行し、`mistl escrow rooms add <vault status に表示されたルーム>` を実行して、`tc-books vault sync` を実行します。
+2. アプリのコードを使います。`tc-books vault import -` でコードを貼り付け、`tc-books vault sync` を実行します。
+
+`vault sync` は、インストール済みの Chrome、Edge、Chromium をバックグラウンドで起動します（ウィンドウは開かず、ユーザープロファイルも使いません）。その中で、ライブラリのコピーに対してアプリ自身の MistVault と帳簿共有のコードを動かします。まず個人用の金庫（帳簿の一覧）を復元し、次に各帳簿の金庫（ライブラリにある共有帳簿も含む）を復元して保存し、最後に個人用の金庫を保存します。変更はライブラリに書き戻されます。進捗は標準エラー出力に `MistVault: <状態>` として表示されます。
+
+マージはアプリと同じ仕組みです。レコードごとに、どの端末でも後から行った編集が優先されます。削除は記録として残るため、削除した仕訳を持ったままの別の端末から復活することはありません。帳簿の id はどの端末でも同じです。同期中に、あるキーが別のコマンドと金庫の両方から変更された場合は、ライブラリの値が残り、金庫側の記録は次の回でもう一度マージされます。
+
+`--wait <seconds>` は mistl ノードを待つ時間です（既定は 60 秒）。`--watch` を付けると Ctrl+C まで動き続けます。その間に他の tc-books コマンド（や MCP クライアント）で行った編集は数秒以内に保存され、他の端末の編集は1分ごとに取得されます。止めるときには最後にもう一度同期します。
+
+同期のたびに、TC Presenter と同じく新しい MistLib ノードとして動きます。mistl ノードは、同じ id の前回の接続に応答し続けてしまうためです。
+
+### 環境変数
+
+| 変数 | 用途 |
+| --- | --- |
+| `TC_BOOKS_DIR` | ライブラリのディレクトリ |
+| `TC_BOOKS_BROWSER` | `vault sync` で使う Chrome、Edge、Chromium のパス |
+| `TC_BOOKS_NO_SANDBOX=1` | Linux がサンドボックスを許可しない環境で、ブラウザーのサンドボックスを無効にする（最後の手段） |
+| `TC_BOOKS_RELAYS` | 公開リレー一覧の代わりに使う、カンマ区切りの `ws://` または `wss://` のリレー URL |
+| `TC_BOOKS_DEBUG=1` | エンジンを動かすブラウザーページのコンソールを表示 |
+
+ブラウザーがない場合は `npx playwright-core install chromium` でインストールできます。
 
 ## MCP
 
-`tc-books mcp` は標準入出力で MCP を話し、`list_books`、`list_accounts`、`add_journal_entry`、`get_report` を提供します。MCP クライアントに stdio サーバーとして登録してください（コマンド `tc-books`、引数 `mcp`）。アプリと違い、CLI は変更前に確認しません。接続したクライアントはライブラリ内のどの帳簿にも仕訳を追加できます。
+`tc-books mcp` は標準入出力で MCP を話し、アプリと同じ7つのツールを提供します。MCP クライアントに stdio サーバーとして登録してください（コマンド `tc-books`、引数 `mcp`）。
 
-## アプリとのデータのやり取り
+| ツール | 種類 |
+| --- | --- |
+| `list_books`、`list_accounts`、`list_journal_entries`、`get_report` | 読み取り |
+| `add_journal_entry` | 書き込み |
+| `update_journal_entry`、`delete_journal_entry` | 破壊的操作（編集は記録済みのデータを上書きするため、削除と同じ扱い） |
 
-- アプリから CLI へ：アプリの**設定 → JSON をエクスポート**で書き出し、`tc-books import <file>` を実行します。
-- CLI からアプリへ：`tc-books export <file>` を実行し、アプリの**設定 → JSON をインポート**で読み込みます。
+権限は帳簿ごとに `tc-books mcp access [<book> <scope>]` で設定します。引数なしで実行すると、全帳簿とその権限を一覧表示します。scope は次のとおりです。
 
-取り込みは追加と更新だけです。帳簿と仕訳は id で照合し、取り込む仕訳は更新日時が新しいときだけ手元の仕訳を置き換えます。貸借が合わない仕訳はスキップして件数に数えます。何も削除しないため、削除はどちらの方向にも引き継がれません。
+| scope | 許可する操作 |
+| --- | --- |
+| `none` | なし（帳簿が見えなくなる） |
+| `read` | 読み取り |
+| `write` | 読み取りと追加 |
+| `destructive` | 読み取り、編集、削除 |
+| `all` | すべて |
+
+一度も設定していない帳簿は `write` です。これは 0.1 で許可していた範囲と同じです。拒否された呼び出しには、許可するための `mcp access` コマンドが表示されます。CLI は変更のたびには確認しません。それはクライアント側で行ってください。
+
+`tc-books mcp history [--book]` は MCP 経由の変更を、新しい順に番号つきで一覧します。`tc-books mcp undo <n>` は、その変更の直後の状態のままである仕訳に限り、変更を取り消します。アプリの MCP 設定と同じ履歴と取り消しです。MCP で行った変更は `vault sync` でアプリに届きます。
+
+アプリでは、MCP は mistl 経由でペアリングします。帳簿ごとのアクセスの表示は、write が「読み取りと承認済みの追加」、destructive が「読み取りと承認済みの編集・削除」に変わりました。ツールの一覧が増えたため、以前のツール一覧に対して mistl で行った承認は、あらためて承認し直す必要があります。
+
+## テスト
+
+- ユニットテスト：`npm run test`
+- エンドツーエンド：`npm run build && MISTL_BIN=<mistl 0.4.0-beta.2 以降> npm run test:e2e`。ブラウザー上の Web アプリ、CLI、CLI の MCP サーバー、独立した mistl インスタンスを、ローカルのリレーとともにすべて同じマシン上で動かします。アプリ・CLI・MCP をまたいだ追加／編集／削除、CLI で作った帳簿が同じ id でアプリに現れること、2つのライブラリが後からの編集に収束し削除を保つこと、`--watch` を確認します。
 
 ## 未対応
 
-共有帳簿とのリアルタイム同期、および MistVault バックアップ。データの移動にはエクスポートとインポートを使ってください。
+- 共有帳簿への招待の作成と承諾（すでにライブラリにある共有帳簿は通常どおり同期されます）
+- レシート画像とレシートの発行
+- AI 機能

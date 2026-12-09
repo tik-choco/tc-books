@@ -2,7 +2,9 @@
 
 # tc-books command line
 
-`tc-books` is a command-line tool for the same double-entry books as the app. You can add and review entries, print reports, exchange backups with the app, and serve the book tools to an MCP client. It keeps its own library on your computer and works offline.
+`tc-books` is another way into the same application as the web app and its MCP server. You can add and review entries, print reports, exchange backups with the app, keep your books in sync with the app on other devices through MistVault, and serve the book tools to an MCP client.
+
+The CLI keeps a library on your computer. The library holds the app's own localStorage keys and values, and the CLI runs the app's own store code on it. An edit from the CLI therefore records the same change information (per-record revisions and deletion markers) as an edit in the app, and the two merge cleanly.
 
 ## Install
 
@@ -13,10 +15,12 @@ npm ci && npm run build && npm link
 tc-books --help
 ```
 
+Everything except `vault sync` works offline. `vault sync` needs Chrome, Edge or Chromium (see [Sync with MistVault](#sync-with-mistvault)).
+
 ## Quick start
 
 ```sh
-tc-books book add Home
+tc-books books
 tc-books add 2026-03-01 Salary --debit bank=300,000 --credit salary=300000
 tc-books expense 1200 food --description Groceries
 tc-books entries
@@ -24,23 +28,29 @@ tc-books report income-statement --month 2026-03
 tc-books report balance-sheet
 ```
 
+A new library starts like a new app install, with one book, 「家計」 (id `default`, kind household), which is the selected book. Add more with `tc-books book add`.
+
 ## Library location
 
 The library is the file `books.sqlite` in a directory. By default it is `$TC_BOOKS_DIR`, otherwise `tc-books` inside your data directory (`$XDG_DATA_HOME` or `~/.local/share` on Linux, `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows). Use `--dir <path>` to choose another one. Relative paths are resolved from the current directory. A library made by a newer version of tc-books is refused.
 
+A library made by tc-books CLI 0.1, which used separate tables, is converted automatically the first time it is opened. Book ids, entries, custom accounts and the default book are kept.
+
 ## Choosing a book
 
-Commands that work on one book take `--book <book>`. Without it the CLI uses the book chosen with `tc-books book use`, or the only book. Books, entries and accounts can be given as an id or as the first 4 or more characters of an id. A book can also be given by its exact name and an account by its code.
+Commands that work on one book take `--book <book>`. Without it the CLI uses the book chosen with `tc-books book use`, which is the app's selected book. Books, entries and accounts can be given as an id or as the first 4 or more characters of an id. A book can also be given by its exact name and an account by its code.
+
+The last book cannot be deleted.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `books` | List books; `*` marks the default |
-| `book add <name> [--kind household\|circle\|business]` | Create a book (the first one becomes the default) |
+| `books` | List books; `*` marks the one used without `--book` |
+| `book add <name> [--kind household\|circle\|business]` | Create a book |
 | `book rename <book> <name>` | Rename a book |
 | `book kind <book> <kind>` | Change a book's kind |
-| `book use <book>` | Choose the default book |
+| `book use <book>` | Choose the selected book |
 | `book delete <book> [--force]` | Delete a book and its entries; `--force` is required |
 | `accounts [--all] [--type T]` | List accounts; archived ones only with `--all` |
 | `account add <code> <name> --type T [--quick] [--payment]` | Add an account |
@@ -60,25 +70,102 @@ Commands that work on one book take `--book <book>`. Without it the CLI uses the
 | `ledger <account> [--from D] [--to D]` | Postings of one account with a running balance |
 | `export <file> [--book B]` | Write a backup JSON (all books unless `--book`) |
 | `import <file>` | Merge a backup JSON |
+| `vault status` | Show the MistVault settings |
+| `vault enable` / `vault disable` | Turn MistVault on (with a new code, or the one kept) or off |
+| `vault code` | Show the secret code to enter in the app on another device |
+| `vault import <file>` | Use the code of another device (`-` reads it from standard input) |
+| `vault room <auto\|room>` | Choose the room of the mistl node that keeps the vault |
+| `vault sync [--watch] [--wait <seconds>]` | Sync once, or keep syncing until Ctrl+C |
 | `mcp` | Serve the MCP tools over standard input and output |
+| `mcp access [<book> <scope>]` | Show or set what MCP clients may do with a book |
+| `mcp history [--book B]` | List changes made through MCP, newest first |
+| `mcp undo <change> [--book B]` | Undo one of those changes |
 
 Dates are `YYYY-MM-DD`. Entries are checked like in the app: they must balance, use existing, non-archived accounts and positive whole-yen amounts. Pass `-` instead of a file to read standard input or write standard output.
 
-## JSON output and exit codes
+## Help, JSON output and exit codes
 
-Add `--json` (also allowed before the command) to print JSON instead of text. The exit code is 0 on success and 1 on any error; errors are printed to standard error as `tc-books: <message>`.
+The options `--json`, `--dir` and `-h`/`--help` may come before the command. `tc-books <command> --help` or `tc-books help <command>` shows one command. `tc-books help --json` lists every command with its arguments and options, which is useful for agents.
+
+With `--json`, results are printed to standard output as JSON, and errors go to standard error as `{"error", "exitCode"}`. Notes and progress always go to standard error.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Done |
+| 1 | Could not be done |
+| 2 | Wrong use: unknown command or option, or the wrong number of arguments |
+
+## Exchanging files with the app
+
+`export` and `import` are exactly the app's **Settings → Export JSON** and **Import JSON** (a MultiBookBundle v2 file).
+
+- App to CLI: export in the app, then run `tc-books import <file>`.
+- CLI to app: run `tc-books export <file>`, then import it in the app.
+
+Importing only adds and updates; it never deletes. Books are matched by id. A book that is not known locally is created with a new id, and importing the same file again merges into that book instead of creating another. Use [MistVault](#sync-with-mistvault) when deletions should be carried over.
+
+## Sync with MistVault
+
+MistVault keeps an encrypted backup of your books on your mistl node and syncs them with the app on your other devices. The settings are the app's: the code shown in the app's **Settings → Backup** works in the CLI, and the other way around. The mistl node must be online.
+
+Set it up in one of two ways:
+
+1. `tc-books vault enable`, then `mistl escrow rooms add <room shown by vault status>`, then `tc-books vault sync`.
+2. Take the code from the app: `tc-books vault import -` (paste the code), then `tc-books vault sync`.
+
+`vault sync` starts an installed Chrome, Edge or Chromium in the background, with no window and not your user profile. It runs the app's own MistVault and ledger-sharing code there on a copy of the library. It restores the personal vault (the list of books), restores and saves the vault of each ledger, including shared ledgers already in the library, and then saves the personal vault. Changes are copied back to the library. Progress is printed to standard error as `MistVault: <status>`.
+
+Merging is the app's own. Per record, the later edit wins on every device. Deletions are kept, so another device that still has a deleted entry does not bring it back. Book ids are the same on every device. If a key is changed both by another command and by the vault during a sync, the library's value is kept and the vault's record is merged again in the next round.
+
+`--wait <seconds>` sets how long to wait for the mistl node (default 60). `--watch` keeps running until Ctrl+C: edits made meanwhile by other tc-books commands (or an MCP client) are saved within seconds, other devices' edits are fetched every minute, and a last sync runs when you stop.
+
+Each sync runs as a new MistLib node, as in TC Presenter, because a mistl node keeps answering the previous run's connection with the same id.
+
+### Environment
+
+| Variable | Use |
+| --- | --- |
+| `TC_BOOKS_DIR` | Directory of the library |
+| `TC_BOOKS_BROWSER` | Path of the Chrome, Edge or Chromium to use for `vault sync` |
+| `TC_BOOKS_NO_SANDBOX=1` | Turn off the browser's sandbox where Linux does not allow it; a last resort |
+| `TC_BOOKS_RELAYS` | Comma-separated `ws://` or `wss://` relay URLs that replace the public relay list |
+| `TC_BOOKS_DEBUG=1` | Print the console of the browser page that runs the engine |
+
+If no browser is installed, run `npx playwright-core install chromium`.
 
 ## MCP
 
-`tc-books mcp` speaks MCP over standard input and output with the tools `list_books`, `list_accounts`, `add_journal_entry` and `get_report`. Register it as a stdio server in your MCP client, for example with the command `tc-books` and the argument `mcp`. Unlike the app, the CLI does not ask before it changes anything: a connected client can add entries to any book in the library.
+`tc-books mcp` speaks MCP over standard input and output with the same seven tools as the app. Register it as a stdio server in your MCP client, with the command `tc-books` and the argument `mcp`.
 
-## Exchanging data with the app
+| Tool | Kind |
+| --- | --- |
+| `list_books`, `list_accounts`, `list_journal_entries`, `get_report` | Read |
+| `add_journal_entry` | Write |
+| `update_journal_entry`, `delete_journal_entry` | Destructive (editing overwrites recorded data, so it counts with deletion) |
 
-- App to CLI: in the app open **Settings → Export JSON**, then run `tc-books import <file>`.
-- CLI to app: run `tc-books export <file>`, then in the app open **Settings → Import JSON**.
+Permissions are set per book with `tc-books mcp access [<book> <scope>]`. Without arguments it lists every book and its scope. The scopes are:
 
-Importing only adds and updates. Books and entries are matched by id, an imported entry replaces a local one only when it has a newer update time, and entries that do not balance are skipped and counted. Nothing is ever deleted, so deletions are not carried over in either direction.
+| Scope | Allows |
+| --- | --- |
+| `none` | Nothing; the book is hidden |
+| `read` | Read |
+| `write` | Read and add |
+| `destructive` | Read, edit and delete |
+| `all` | Everything |
+
+A book that has never been set has `write`, which is what 0.1 allowed. A denied call says which `mcp access` command would allow it. The CLI does not ask before each change; that is up to the client.
+
+`tc-books mcp history [--book]` lists the changes made through MCP, newest first and numbered. `tc-books mcp undo <n>` undoes one while the entry is still as that change left it. This is the same history and undo as the app's MCP settings. Changes made by MCP reach the app through `vault sync`.
+
+In the app, MCP is paired through mistl. Its per-book access labels now read "Read and approved additions" (write) and "Read and approved edits and deletions" (destructive). Because the tool list grew, approvals given in mistl for the old tool list must be renewed.
+
+## Tests
+
+- Unit tests: `npm run test`.
+- End to end: `npm run build && MISTL_BIN=<mistl 0.4.0-beta.2 or later> npm run test:e2e`. It runs the web app in a browser, the CLI, the CLI's MCP server and an isolated mistl instance, all on this machine with a local relay. It covers add, edit and delete across the app, the CLI and MCP; a book created in the CLI appearing in the app with the same id; two libraries converging on the later edit and keeping deletions; and `--watch`.
 
 ## Not yet supported
 
-Live sync with shared ledgers and MistVault backups. Use export and import to move data.
+- Creating or accepting invitations to shared ledgers. Shared ledgers that are already in the library sync normally.
+- Receipt images and receipt issuance.
+- The AI features.
