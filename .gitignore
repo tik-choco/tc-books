@@ -9,6 +9,7 @@ lerna-debug.log*
 
 node_modules
 dist
+dist-cli
 dist-ssr
 *.local
 
@@ -35,4 +36,6 @@ docs/*
 !docs/ledger-sharing.md
 !docs/ledger-sharing.en.md
 !docs/ledger-sharing.zh-CN.md
+!docs/cli.md
+!docs/cli.ja.md
 CLAUDE.md

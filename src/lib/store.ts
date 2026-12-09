@@ -27,6 +27,7 @@ import { storageAdd, storageGet } from "./mistClient";
 import { receiptNumberConflicts } from "./receipts";
 import { newBookRoom, validBookRoom } from "./bookRoom";
 import { nowIso } from "./journal";
+import { mergeBook, parseBundle } from "./bundle";
 import { FUTURE_WINDOW, METADATA_KEY, readMetadata, recordChanges, recordKey, writeMetadata } from "./vault/metadata";
 import type { RecordKind, Revision } from "./vault/metadata";
 import { cachePart, MAX_PART_BYTES, partId, readPart, VAULT_PART_PREFIX } from "./vault/parts";
@@ -1128,6 +1129,79 @@ export function loadMultiBookBundle(): MultiBookBundle {
     })),
     exportedAt: new Date().toISOString(),
   };
+}
+
+export interface ImportResult {
+  booksCreated: number;
+  booksMerged: number;
+  entriesAdded: number;
+  entriesUpdated: number;
+  entriesSkipped: number;
+  accountsChanged: number;
+}
+
+const IMPORT_IDS_KEY = "tc-books:import-ids-v1";
+
+function readImportIds(): Record<string, string> {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(IMPORT_IDS_KEY) ?? "{}");
+    if (!isRecord(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).filter((pair): pair is [string, string] => typeof pair[1] === "string"));
+  } catch {
+    return {};
+  }
+}
+
+function writeImportIds(ids: Record<string, string>): void {
+  try { localStorage.setItem(IMPORT_IDS_KEY, JSON.stringify(ids)); } catch { /* Non-fatal: a repeated import may create another book. */ }
+}
+
+/**
+ * Merges a backup file (MultiBookBundle v2 or legacy v1) into the local books.
+ * Nothing is ever deleted. Which local book receives each imported book:
+ *  1. a local book with the same id (the app's own exports and the CLI keep ids);
+ *  2. the local book this imported id was created as by an earlier import
+ *     (createBook assigns a fresh id, so the map in IMPORT_IDS_KEY makes
+ *     importing the same file again idempotent);
+ *  3. a local book with the same createdAt and name;
+ *  4. otherwise a new book via createBook. Foreign ids / roomIds are never
+ *     injected into the registry, since the roomId identifies a shared ledger.
+ * The merge uses the LOCAL book's kind. Throws parseBundle's error for a bad file.
+ */
+export function importMultiBookBundle(raw: unknown): ImportResult {
+  const parsedBooks = parseBundle(raw);
+  const result: ImportResult = { booksCreated: 0, booksMerged: 0, entriesAdded: 0, entriesUpdated: 0, entriesSkipped: 0, accountsChanged: 0 };
+  const importIds = readImportIds();
+  let idsChanged = false;
+  for (const parsed of parsedBooks) {
+    const locals = ensureRegistry().books;
+    const mappedId = importIds[parsed.book.id];
+    let local = locals.find(book => book.id === parsed.book.id)
+      ?? (mappedId ? locals.find(book => book.id === mappedId) : undefined)
+      ?? locals.find(book => book.createdAt === parsed.book.createdAt && book.name === parsed.book.name);
+    if (local) {
+      result.booksMerged++;
+    } else {
+      local = createBook(parsed.book.name, parsed.book.kind);
+      result.booksCreated++;
+    }
+    if (local.id !== parsed.book.id && importIds[parsed.book.id] !== local.id) {
+      importIds[parsed.book.id] = local.id;
+      idsChanged = true;
+    }
+    const merged = mergeBook(local.kind, { entries: readEntriesRaw(local.id), customAccounts: readAccountsRaw(local.id) }, parsed);
+    if (merged.accountsChanged > 0) persistAccounts(local.id, merged.customAccounts);
+    if (merged.entriesAdded + merged.entriesUpdated > 0 && !persistEntries(local.id, merged.entries)) {
+      if (idsChanged) writeImportIds(importIds);
+      throw new Error("The imported entries could not be saved.");
+    }
+    result.entriesAdded += merged.entriesAdded;
+    result.entriesUpdated += merged.entriesUpdated;
+    result.entriesSkipped += merged.entriesSkipped;
+    result.accountsChanged += merged.accountsChanged;
+  }
+  if (idsChanged) writeImportIds(importIds);
+  return result;
 }
 
 export interface VaultStoreBook {

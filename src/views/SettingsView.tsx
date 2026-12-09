@@ -1,15 +1,17 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import {
   BookOpenText,
   Check,
   Cloud,
+  Download,
   Pencil,
   Plug,
   Plus,
   Settings as SettingsIcon,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from "lucide-preact";
 import { type Locale, LOCALE_OPTIONS, setLocale, settingsMessages, useLocale } from "../lib/locale";
@@ -20,12 +22,13 @@ import { BooksAiSettings } from "../components/BooksAiSettings";
 import { BooksMcpSettings } from "../components/BooksMcpSettings";
 import { JoinLedgerForm, LedgerSharing } from "../components/LedgerSharing";
 import { AI_MESSAGES } from "../lib/llmMessages";
-import { createBook, deleteBook, getActiveBookId, JOINED_BOOK_EPOCH, loadBooks, renameBook, setActiveBook, subscribeBooks, updateBookKind } from "../lib/store";
+import { createBook, deleteBook, getActiveBookId, importMultiBookBundle, JOINED_BOOK_EPOCH, loadBooks, loadMultiBookBundle, renameBook, setActiveBook, subscribeBooks, updateBookKind } from "../lib/store";
 import type { Book, BookKind } from "../types";
 import { BOOK_KIND_ORDER } from "../components/BookSwitcher";
 import { VaultPanel } from "@tik-choco/mistvault/preact";
 import { vaultMessage } from "@tik-choco/mistvault";
 import type { VaultController } from "@tik-choco/mistvault";
+import { downloadBlob } from "../lib/receiptImage";
 import { getLedgerVaults } from "../lib/vault";
 import "@tik-choco/mistvault/ui.css";
 import "../styles/settings.css";
@@ -205,6 +208,38 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
       clearInterval(timer);
     };
   }, []);
+
+  // ----- JSON export / import (all books) -----
+  const importInput = useRef<HTMLInputElement>(null);
+  const [importOutcome, setImportOutcome] = useState<{ ok: boolean; text: string } | null>(null);
+
+  function exportJson() {
+    downloadBlob(new Blob([JSON.stringify(loadMultiBookBundle(), null, 2)], { type: "application/json" }), "tc-books-backup.json");
+  }
+
+  async function handleImportFile(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      if (!window.confirm(copy.importConfirm)) return;
+      const r = importMultiBookBundle(text);
+      setImportOutcome({
+        ok: true,
+        text: copy.importResult
+          .replace("{created}", String(r.booksCreated))
+          .replace("{merged}", String(r.booksMerged))
+          .replace("{added}", String(r.entriesAdded))
+          .replace("{updated}", String(r.entriesUpdated))
+          .replace("{skipped}", String(r.entriesSkipped)),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setImportOutcome({ ok: false, text: copy.importError.replace("{message}", () => message) });
+    }
+  }
 
   return (
     <div class="settings-view">
@@ -419,6 +454,30 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                 )}
                 <VaultPanel controller={vault} locale={appLocale} appName="TC Books" extraRooms={scopeManager.rooms()} />
               </div>
+
+              <h2 class="settings-heading">
+                <Download size={16} /> {copy.data}
+              </h2>
+              <p class="settings-hint">{copy.dataHint}</p>
+              <div class="settings-heading-row">
+                <button type="button" class="settings-btn settings-btn-ghost" onClick={exportJson}>
+                  <Download size={15} /> {copy.exportJson}
+                </button>
+                <button type="button" class="settings-btn settings-btn-ghost" onClick={() => importInput.current?.click()}>
+                  <Upload size={15} /> {copy.importJson}
+                </button>
+                <input
+                  ref={importInput}
+                  type="file"
+                  accept="application/json,.json"
+                  hidden
+                  data-testid="import-json-input"
+                  onChange={handleImportFile}
+                />
+              </div>
+              {importOutcome ? (
+                <p class="settings-hint" role={importOutcome.ok ? "status" : "alert"}>{importOutcome.text}</p>
+              ) : null}
             </section>
           ) : null}
 

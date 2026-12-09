@@ -38,6 +38,10 @@ You can change the display language in **Settings**.
 2. In **Household Book**, choose **Expense** or **Income** under **Quick Entry**. Enter an **Amount** in whole yen, select a **Category** and a **Payment method** or **Receiving account**, and check the **Date**.
 3. Click **Add**, then open **Journal** to review the entry.
 
+## Command line
+
+`tc-books` is also a command-line tool for keeping books in the terminal, exchanging data with the app, and serving the book tools over MCP. It needs Node.js 22.16 or later. See [docs/cli.md](docs/cli.md).
+
 ## Connect an MCP client through mistl
 
 An approved connection can list books and accounts and retrieve trial balances and income statements.

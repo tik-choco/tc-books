@@ -96,3 +96,13 @@ it("updates the sharing and join controls when the display language changes", ()
     document.documentElement.lang = previousLang;
   }
 });
+
+it("offers JSON export and import in the backup tab", () => {
+  localStorage.setItem("tc-books:settings-tab", "backup");
+  localStorage.setItem("tc-books:locale", "en");
+  act(() => render(<SettingsView vault={controller} pendingVaultCode={null} onVaultLinkHandled={() => {}} />, root));
+  const labels = [...root.querySelectorAll("button")].map((button) => button.textContent?.trim());
+  expect(labels).toContain("Export JSON");
+  expect(labels).toContain("Import JSON");
+  expect(root.querySelector<HTMLInputElement>("input[type=file]")?.accept).toBe("application/json,.json");
+});
