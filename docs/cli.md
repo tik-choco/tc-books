@@ -119,7 +119,7 @@ Merging is the app's own. Per record, the later edit wins on every device. Delet
 
 `--wait <seconds>` sets how long to wait for the mistl node (default 60). `--watch` keeps running until Ctrl+C: edits made meanwhile by other tc-books commands (or an MCP client) are saved within seconds, other devices' edits are fetched every minute, and a last sync runs when you stop. If the mistl node stops answering, a round gives up after `--wait` seconds and the next one tries again a minute later, so Ctrl+C still ends it.
 
-Each sync runs as a new MistLib node, as in TC Presenter, because a mistl node keeps answering the previous run's connection with the same id.
+Each sync runs as a new MistLib node, as in TC Presenter, because a mistl node keeps answering the previous run's connection with the same id. This is still needed with the released MistLib (0.8.0-beta.6): in the end-to-end test, keeping the node id between runs loses edits with MistVault 0.4.0, and still does now and then with MistVault 0.4.1, which only asks such a stale connection last. It can go once MistLib recovers a reused node id on its own.
 
 ### Environment
 
@@ -179,7 +179,7 @@ In the app, MCP is paired through mistl. Its per-book access labels now read "Re
 ## Tests
 
 - Unit tests: `npm run test`.
-- End to end: `npm run build && MISTL_BIN=<mistl 0.4.0-beta.2 or later> npm run test:e2e`. It runs the web app in a browser, the CLI, the CLI's MCP server and an isolated mistl instance, all on this machine with a local relay. It covers add, edit and delete across the app, the CLI and MCP; a book created in the CLI appearing in the app with the same id; two libraries converging on the later edit and keeping deletions; and `--watch`. The browser keeps its sandbox; where it cannot start with it the test stops and says so (see "Browser sandbox"), and `TC_BOOKS_NO_SANDBOX=1` runs it without, as a deliberate choice. A last test pairs the app's own MCP with mistl's gateway (`mistl mcp pair`) and calls its tools through `mistl mcp`; it is marked todo because mistl does not yet publish the app's tools after the pairing. `E2E_DEBUG=1` prints the app's console and `E2E_KEEP=1` keeps the temporary directory with mistl's log.
+- End to end: `npm run build && MISTL_BIN=<mistl that knows network.signaling_relays> npm run test:e2e`. The released mistl (up to 0.4.0-beta.1) does not; use a build of mistl's develop branch until the next release. It runs the web app in a browser, the CLI, the CLI's MCP server and an isolated mistl instance, all on this machine with a local relay. It covers add, edit and delete across the app, the CLI and MCP; a book created in the CLI appearing in the app with the same id; two libraries converging on the later edit and keeping deletions; and `--watch`. The browser keeps its sandbox; where it cannot start with it the test stops and says so (see "Browser sandbox"), and `TC_BOOKS_NO_SANDBOX=1` runs it without, as a deliberate choice. A last test pairs the app's own MCP with mistl's gateway (`mistl mcp pair`) and calls its tools through `mistl mcp`; it is marked todo because mistl does not yet publish the app's tools after the pairing. `E2E_DEBUG=1` prints the app's console and `E2E_KEEP=1` keeps the temporary directory with mistl's log.
 
 ## Not yet supported
 

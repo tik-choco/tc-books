@@ -35,7 +35,9 @@ export function untilStopped(): Promise<void> {
  * Keys that never cross between the library and the browser.
  * - The node id is kept only in the browser of one run. As in TC Presenter,
  *   each run is a new node: a mistl node keeps answering the connection of the
- *   last run with the same id, so that run's requests would time out.
+ *   last run with the same id, so that run's requests would time out. Checked again on 2026-12-10 in the
+ *   end-to-end test: with MistLib 0.8.0-beta.6, a kept id still loses syncs, with MistVault 0.4.0 and now and
+ *   then with 0.4.1. Keep it until MistLib recovers a reused id itself.
  * - The CLI's MCP permissions stay in the library: the page does not need them,
  *   and what it writes must not be able to widen them.
  */

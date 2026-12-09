@@ -5,7 +5,8 @@
 //
 //   npm run build && MISTL_BIN=<path of mistl> npm run test:e2e
 //
-// MISTL_BIN must be a mistl that knows network.signaling_relays (0.4.0-beta.2 or later).
+// MISTL_BIN must be a mistl that knows network.signaling_relays: released mistl (up to 0.4.0-beta.1) does not,
+// a build of mistl's develop branch does.
 // TC_BOOKS_BROWSER is the browser to use (default: Playwright's Chromium).
 // E2E_DEBUG=1 prints the console of the app's pages; E2E_KEEP=1 keeps the temporary directory (with mistl's log).
 import assert from 'node:assert/strict'
@@ -150,7 +151,7 @@ test('the web app, the CLI and MCP share the same books through MISTL', { skip, 
   fs.chmodSync(at('mistl'), 0o777)
   const { room } = await cli('cli', ['vault', 'enable'])
   await mistl('config', 'set', 'network.signaling_relays', JSON.stringify([relay.url])).catch((error) => {
-    // Released mistl up to 0.4.0-beta.1 does not have it; a build of mistl's main branch does.
+    // Released mistl up to 0.4.0-beta.1 does not have it; a build of mistl's develop branch does.
     throw new Error(`${process.env.MISTL_BIN} cannot use a relay of this test (network.signaling_relays): use a mistl that can\n${error.stderr ?? error.message}`)
   })
   // Only this machine: no STUN.
@@ -269,7 +270,7 @@ test('vault sync --watch carries the edits of other commands while it runs', { s
 
 // ---- The app's MCP, through the mistl gateway -------------------------------------------
 
-// Known gap (2026-12-09, mistl dev build with @tik-choco/mistlib-mcp 0.2.0): the origin pairing succeeds and the
+// Known gap (seen again 2026-12-10, mistl develop build with @tik-choco/mistlib-mcp 0.2.0): the origin pairing succeeds and the
 // app shows "Connected", but mistl never asks to approve the namespace, so no tools are published. mistl's
 // gateway drops the error of the provider's registration without logging it (mcp/secure/service.rs), so the
 // cause has to be found in mistl. Reported as todo until then; it runs and shows where it stops.
