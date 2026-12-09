@@ -170,7 +170,7 @@ Permissions are set per book with `tc-books mcp access [<book> <scope>]`. Withou
 | `destructive` | Read, edit and delete |
 | `all` | Everything |
 
-A book that has never been set has `write`, which is what 0.1 allowed. Arguments are checked against each tool's input schema (types, lengths, amounts and the number of lines) before the tool runs. The scopes stay in the library: `vault sync` does not hand them to its browser, and they are not part of the vault, so another device or the network cannot change them. A denied call says which `mcp access` command would allow it. The CLI does not ask before each change; that is up to the client.
+A book that has never been set has `read`, as mistl's MCP gateway allows only reading until you approve more. Earlier versions of the CLI gave such a book `write`; if an MCP client of yours adds entries, allow it again with `tc-books mcp access <book> write`. Arguments are checked against each tool's input schema (types, lengths, amounts and the number of lines) before the tool runs. The scopes stay in the library: `vault sync` does not hand them to its browser, and they are not part of the vault, so another device or the network cannot change them. A denied call says which `mcp access` command would allow it. The CLI does not ask before each change; that is up to the client.
 
 `tc-books mcp history [--book]` lists the changes made through MCP, newest first and numbered. `tc-books mcp undo <n>` undoes one while the entry is still as that change left it. This is the same history and undo as the app's MCP settings. Changes made by MCP reach the app through `vault sync`.
 
@@ -179,7 +179,7 @@ In the app, MCP is paired through mistl. Its per-book access labels now read "Re
 ## Tests
 
 - Unit tests: `npm run test`.
-- End to end: `npm run build && MISTL_BIN=<mistl 0.4.0-beta.2 or later> npm run test:e2e`. It runs the web app in a browser, the CLI, the CLI's MCP server and an isolated mistl instance, all on this machine with a local relay. It covers add, edit and delete across the app, the CLI and MCP; a book created in the CLI appearing in the app with the same id; two libraries converging on the later edit and keeping deletions; and `--watch`. The browser keeps its sandbox when it can start with it and says so when it cannot. A last test pairs the app's own MCP with mistl's gateway (`mistl mcp pair`) and calls its tools through `mistl mcp`; it is marked todo because mistl does not yet publish the app's tools after the pairing. `E2E_DEBUG=1` prints the app's console and `E2E_KEEP=1` keeps the temporary directory with mistl's log.
+- End to end: `npm run build && MISTL_BIN=<mistl 0.4.0-beta.2 or later> npm run test:e2e`. It runs the web app in a browser, the CLI, the CLI's MCP server and an isolated mistl instance, all on this machine with a local relay. It covers add, edit and delete across the app, the CLI and MCP; a book created in the CLI appearing in the app with the same id; two libraries converging on the later edit and keeping deletions; and `--watch`. The browser keeps its sandbox; where it cannot start with it the test stops and says so (see "Browser sandbox"), and `TC_BOOKS_NO_SANDBOX=1` runs it without, as a deliberate choice. A last test pairs the app's own MCP with mistl's gateway (`mistl mcp pair`) and calls its tools through `mistl mcp`; it is marked todo because mistl does not yet publish the app's tools after the pairing. `E2E_DEBUG=1` prints the app's console and `E2E_KEEP=1` keeps the temporary directory with mistl's log.
 
 ## Not yet supported
 

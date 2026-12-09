@@ -17,8 +17,8 @@ export const MCP_HELP = `MCP
   mcp undo <change> [--book <book>]    Undo a change of "mcp history" while the entry is as it left it
 
 Register "tc-books mcp" as a stdio server in an MCP client. The scopes are those of the app's MCP settings,
-kept for the CLI's library: a book that was never set allows read and write. Unlike the app, the CLI does
-not ask before each change; that is up to the client.`;
+kept for the CLI's library: a book that was never set allows read only, as mistl's MCP gateway does. Unlike
+the app, the CLI does not ask before each change; that is up to the client.`;
 
 /**
  * Scopes of the CLI's MCP, by book. Kept in the library, apart from the app's pairing-bound scopes, and never
@@ -27,8 +27,11 @@ not ask before each change; that is up to the client.`;
 export const ACCESS_KEY = 'tc-books:cli-mcp-access-v1';
 const CLI_SCOPES = ['none', 'read', 'write', 'destructive', 'all'] as const;
 type CliScope = typeof CLI_SCOPES[number];
-/** As tc-books 0.1 served every book with read and add. */
-const DEFAULT_SCOPE: CliScope = 'write';
+/**
+ * Read only, as mistl's MCP gateway grants by default. earlier versions of the CLI served every book with read and add;
+ * a denied call names the "mcp access" command that restores that.
+ */
+const DEFAULT_SCOPE: CliScope = 'read';
 
 const bookKey = (book: Book) => JSON.stringify([book.id, book.roomId, book.createdAt]);
 

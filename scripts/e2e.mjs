@@ -51,20 +51,20 @@ async function until(check, what, ms = 90_000) {
 
 const relay = await startRelay()
 cleanup.push(() => relay.close())
-// The CLI's browser keeps its sandbox where it can start with it. Where it cannot (AppArmor on Ubuntu 23.10 and
-// later, for a browser without a profile: see "Browser sandbox" in docs/cli.md), the test says so and goes on
-// without it; the page runs the engine of this repository only.
-async function sandboxWorks() {
-  if (skip) return true
+// The browser keeps its sandbox, as the CLI's does. Where Linux does not let it start with it (AppArmor on Ubuntu
+// 23.10 and later, for a browser without a profile: see "Browser sandbox" in docs/cli.md), the test stops and
+// says so; TC_BOOKS_NO_SANDBOX=1 runs both the CLI's browser and the app's without it, as a deliberate choice.
+const noSandbox = process.env.TC_BOOKS_NO_SANDBOX === '1' ? '1' : '0'
+if (noSandbox === '1') console.error(`e2e: TC_BOOKS_NO_SANDBOX=1: ${browserPath} runs without its sandbox`)
+async function launchBrowser() {
   try {
-    await (await chromium.launch({ executablePath: browserPath, chromiumSandbox: true })).close()
-    return true
-  } catch {
-    return false
+    return await chromium.launch({ executablePath: browserPath, chromiumSandbox: noSandbox !== '1' })
+  } catch (error) {
+    if (noSandbox === '1') throw error
+    throw new Error(`${browserPath} cannot start with its sandbox here. Give it an AppArmor profile or use Google Chrome `
+      + `(TC_BOOKS_BROWSER): see "Browser sandbox" in docs/cli.md. TC_BOOKS_NO_SANDBOX=1 runs it without, as a last resort.\n${error.message}`)
   }
 }
-const noSandbox = process.env.TC_BOOKS_NO_SANDBOX ?? (await sandboxWorks() ? '0' : '1')
-if (noSandbox === '1') console.error(`e2e: ${browserPath} cannot start with its sandbox here; the CLI runs it without (TC_BOOKS_NO_SANDBOX=1)`)
 const env = { ...process.env, TC_BOOKS_RELAYS: relay.url, TC_BOOKS_NO_SANDBOX: noSandbox }
 const execute = promisify(execFile)
 const command = (dir, args) => ['--disable-warning=ExperimentalWarning', path.join(root, 'dist-cli/main.js'), ...args, '--json', '--dir', at(dir)]
@@ -124,7 +124,7 @@ const app = `http://localhost:${site.address().port}/`
 let browser
 cleanup.push(() => browser?.close())
 async function openApp(storage) {
-  browser ??= await chromium.launch({ executablePath: browserPath, chromiumSandbox: noSandbox !== '1' })
+  browser ??= await launchBrowser()
   const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 900 } })
   // Otherwise it would ask for the list of public relays.
   await context.route((url) => url.hostname !== 'localhost', (route) => (route.request().url().endsWith('/relays.json')
@@ -166,11 +166,17 @@ test('the web app, the CLI and MCP share the same books through MISTL', { skip, 
   const groceries = (await cli('cli', ['expense', '1200', 'food', '--description', 'CLI groceries'])).entry
   const agent = mcp('cli')
   await agent.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } })
+  // A book that was never set is read only.
+  assert.ok(await agent.denied('add_journal_entry', {
+    bookId: book.id, date: '2026-12-01', description: 'MCP denied',
+    lines: [{ accountId: 'dining', debit: 1, credit: 0 }, { accountId: 'cash', debit: 0, credit: 1 }],
+  }))
+  await cli('cli', ['mcp', 'access', book.id, 'write'])
   const lunch = (await agent.call('add_journal_entry', {
     bookId: book.id, date: '2026-12-01', description: 'MCP lunch',
     lines: [{ accountId: 'dining', debit: 900, credit: 0 }, { accountId: 'cash', debit: 0, credit: 900 }],
   })).entry
-  // Editing needs the destructive scope; the default (write) only adds.
+  // Editing needs the destructive scope; write only adds.
   assert.ok(await agent.denied('update_journal_entry', { bookId: book.id, entryId: lunch.id, description: 'MCP lunch (edited)' }))
   await cli('cli', ['mcp', 'access', book.id, 'all'])
   await agent.call('update_journal_entry', { bookId: book.id, entryId: lunch.id, description: 'MCP lunch (edited)' })

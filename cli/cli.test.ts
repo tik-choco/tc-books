@@ -389,6 +389,7 @@ describe('mcp', () => {
   it('serves initialize, tools/list and tools/call', async () => {
     const dir = tempDir();
     const { book } = await json(dir, ['book', 'add', 'Home']);
+    await json(dir, ['mcp', 'access', book.id, 'write']);
     const replies = await session(dir, [
       { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } },
       { jsonrpc: '2.0', method: 'notifications/initialized' },
@@ -507,9 +508,19 @@ describe('mcp access and history', () => {
 
   it('allows what the scope of each book allows', async () => {
     const dir = tempDir();
+    // A book that was never set is read only, as in mistl's MCP gateway.
+    const [readOnly, listedFirst] = await call(dir, [
+      ['add_journal_entry', { bookId: 'default', date: '2026-03-02', description: 'Lunch', lines }],
+      ['list_journal_entries', { bookId: 'default' }],
+    ]);
+    expect(readOnly.isError).toBe(true);
+    expect(readOnly.content[0].text).toContain('tc-books mcp access default');
+    expect(listedFirst.structuredContent.total).toBe(0);
+    expect((await json(dir, ['mcp', 'access'])).books).toEqual([{ id: 'default', name: '家計', scope: 'read' }]);
+
+    await json(dir, ['mcp', 'access', 'default', 'write']);
     const [added] = await call(dir, [['add_journal_entry', { bookId: 'default', date: '2026-03-02', description: 'Lunch', lines }]]);
     const id = added.structuredContent.entry.id;
-    // The default scope reads and adds, as tc-books 0.1 did.
     const [denied] = await call(dir, [['update_journal_entry', { bookId: 'default', entryId: id, description: 'x' }]]);
     expect(denied.isError).toBe(true);
     expect(denied.content[0].text).toContain('tc-books mcp access default');
