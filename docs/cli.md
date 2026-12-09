@@ -117,7 +117,7 @@ Set it up in one of two ways:
 
 Merging is the app's own. Per record, the later edit wins on every device. Deletions are kept, so another device that still has a deleted entry does not bring it back. Book ids are the same on every device. If a key is changed both by another command and by the vault during a sync, the library's value is kept and the vault's record is merged again in the next round.
 
-`--wait <seconds>` sets how long to wait for the mistl node (default 60). `--watch` keeps running until Ctrl+C: edits made meanwhile by other tc-books commands (or an MCP client) are saved within seconds, other devices' edits are fetched every minute, and a last sync runs when you stop.
+`--wait <seconds>` sets how long to wait for the mistl node (default 60). `--watch` keeps running until Ctrl+C: edits made meanwhile by other tc-books commands (or an MCP client) are saved within seconds, other devices' edits are fetched every minute, and a last sync runs when you stop. If the mistl node stops answering, a round gives up after `--wait` seconds and the next one tries again a minute later, so Ctrl+C still ends it.
 
 Each sync runs as a new MistLib node, as in TC Presenter, because a mistl node keeps answering the previous run's connection with the same id.
 
@@ -132,6 +132,23 @@ Each sync runs as a new MistLib node, as in TC Presenter, because a mistl node k
 | `TC_BOOKS_DEBUG=1` | Print the console of the browser page that runs the engine |
 
 If no browser is installed, run `npx playwright-core install chromium`.
+
+### Browser sandbox
+
+The browser keeps its sandbox. On Ubuntu 23.10 and later, AppArmor lets only programs with a profile of their own make the user namespaces the sandbox needs (`/proc/sys/kernel/apparmor_restrict_unprivileged_userns` is `1`). Google Chrome's package adds such a profile, and `vault sync` tries Chrome first, so installing it is enough. Playwright's Chromium has none; `vault sync` then stops and says so. To let it keep its sandbox, add a profile for it (once, as root):
+
+```sh
+sudo tee /etc/apparmor.d/tc-books-chromium <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+profile tc-books-chromium @{HOME}/.cache/ms-playwright/chromium-*/chrome-linux*/chrome flags=(unconfined) {
+  userns,
+}
+PROFILE
+sudo apparmor_parser -r /etc/apparmor.d/tc-books-chromium
+```
+
+`TC_BOOKS_NO_SANDBOX=1` starts the browser without its sandbox. Use it only where neither is possible: the page runs only the engine of tc-books, but it talks to the network.
 
 ## MCP
 
@@ -153,7 +170,7 @@ Permissions are set per book with `tc-books mcp access [<book> <scope>]`. Withou
 | `destructive` | Read, edit and delete |
 | `all` | Everything |
 
-A book that has never been set has `write`, which is what 0.1 allowed. A denied call says which `mcp access` command would allow it. The CLI does not ask before each change; that is up to the client.
+A book that has never been set has `write`, which is what 0.1 allowed. Arguments are checked against each tool's input schema (types, lengths, amounts and the number of lines) before the tool runs. The scopes stay in the library: `vault sync` does not hand them to its browser, and they are not part of the vault, so another device or the network cannot change them. A denied call says which `mcp access` command would allow it. The CLI does not ask before each change; that is up to the client.
 
 `tc-books mcp history [--book]` lists the changes made through MCP, newest first and numbered. `tc-books mcp undo <n>` undoes one while the entry is still as that change left it. This is the same history and undo as the app's MCP settings. Changes made by MCP reach the app through `vault sync`.
 
@@ -162,7 +179,7 @@ In the app, MCP is paired through mistl. Its per-book access labels now read "Re
 ## Tests
 
 - Unit tests: `npm run test`.
-- End to end: `npm run build && MISTL_BIN=<mistl 0.4.0-beta.2 or later> npm run test:e2e`. It runs the web app in a browser, the CLI, the CLI's MCP server and an isolated mistl instance, all on this machine with a local relay. It covers add, edit and delete across the app, the CLI and MCP; a book created in the CLI appearing in the app with the same id; two libraries converging on the later edit and keeping deletions; and `--watch`.
+- End to end: `npm run build && MISTL_BIN=<mistl 0.4.0-beta.2 or later> npm run test:e2e`. It runs the web app in a browser, the CLI, the CLI's MCP server and an isolated mistl instance, all on this machine with a local relay. It covers add, edit and delete across the app, the CLI and MCP; a book created in the CLI appearing in the app with the same id; two libraries converging on the later edit and keeping deletions; and `--watch`. The browser keeps its sandbox when it can start with it and says so when it cannot. A last test pairs the app's own MCP with mistl's gateway (`mistl mcp pair`) and calls its tools through `mistl mcp`; it is marked todo because mistl does not yet publish the app's tools after the pairing. `E2E_DEBUG=1` prints the app's console and `E2E_KEEP=1` keeps the temporary directory with mistl's log.
 
 ## Not yet supported
 

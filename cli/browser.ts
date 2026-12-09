@@ -2,6 +2,7 @@
 // in an installed Chrome, Edge or Chromium, without a window or the user's
 // profile, as TC Presenter does.
 import { existsSync, readFileSync } from 'node:fs';
+import { platform } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
 import type { Browser, Page } from 'playwright-core';
@@ -23,6 +24,27 @@ function relays(io: Io): string[] {
   return urls;
 }
 
+/** Ubuntu 23.10 and later let only programs with an AppArmor profile make the user namespaces of the sandbox. */
+function appArmorRestrictsSandbox(): boolean {
+  try {
+    return platform() === 'linux' && readFileSync('/proc/sys/kernel/apparmor_restrict_unprivileged_userns', 'utf8').trim() === '1';
+  } catch {
+    return false;
+  }
+}
+
+function sandboxAdvice(): string {
+  return [
+    'The browser cannot start with its sandbox here.',
+    ...(appArmorRestrictsSandbox() ? [
+      'AppArmor on this system only lets browsers with a profile of their own make it, and Playwright\'s Chromium has none.',
+      'Install Google Chrome (its package adds the profile; tc-books uses it by itself), or add a profile for the browser',
+      '(see "Browser sandbox" in docs/cli.md).',
+    ] : ['Use a browser that can (such as Google Chrome) in $TC_BOOKS_BROWSER.']),
+    'As a last resort, TC_BOOKS_NO_SANDBOX=1 starts it without the sandbox.',
+  ].join('\n');
+}
+
 async function launch(io: Io): Promise<Browser> {
   const executablePath = io.env.TC_BOOKS_BROWSER;
   const choices = executablePath ? [{ executablePath }]
@@ -38,7 +60,7 @@ async function launch(io: Io): Promise<Browser> {
       if (chromiumSandbox && /sandbox/i.test((error as Error).message)) sandbox = true;
     }
   }
-  if (sandbox) throw new Error('The browser cannot start with its sandbox here. Use a browser that can (such as Google Chrome) in $TC_BOOKS_BROWSER, or, as a last resort, set TC_BOOKS_NO_SANDBOX=1');
+  if (sandbox) throw new Error(sandboxAdvice());
   if (executablePath) throw new Error(`The browser in $TC_BOOKS_BROWSER does not start: ${(reason as Error).message.split('\n')[0]}`);
   throw new Error('This command needs Chrome, Edge or Chromium. Install one, or run "npx playwright-core install chromium"');
 }

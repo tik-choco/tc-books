@@ -117,7 +117,7 @@ MistVault は、帳簿を暗号化して mistl ノードに預け、他の端末
 
 マージはアプリと同じ仕組みです。レコードごとに、どの端末でも後から行った編集が優先されます。削除は記録として残るため、削除した仕訳を持ったままの別の端末から復活することはありません。帳簿の id はどの端末でも同じです。同期中に、あるキーが別のコマンドと金庫の両方から変更された場合は、ライブラリの値が残り、金庫側の記録は次の回でもう一度マージされます。
 
-`--wait <seconds>` は mistl ノードを待つ時間です（既定は 60 秒）。`--watch` を付けると Ctrl+C まで動き続けます。その間に他の tc-books コマンド（や MCP クライアント）で行った編集は数秒以内に保存され、他の端末の編集は1分ごとに取得されます。止めるときには最後にもう一度同期します。
+`--wait <seconds>` は mistl ノードを待つ時間です（既定は 60 秒）。`--watch` を付けると Ctrl+C まで動き続けます。その間に他の tc-books コマンド（や MCP クライアント）で行った編集は数秒以内に保存され、他の端末の編集は1分ごとに取得されます。止めるときには最後にもう一度同期します。mistl ノードが応答しなくなった場合、その回は `--wait` 秒であきらめ、1分後の次の回でやり直すので、Ctrl+C で止められます。
 
 同期のたびに、TC Presenter と同じく新しい MistLib ノードとして動きます。mistl ノードは、同じ id の前回の接続に応答し続けてしまうためです。
 
@@ -132,6 +132,23 @@ MistVault は、帳簿を暗号化して mistl ノードに預け、他の端末
 | `TC_BOOKS_DEBUG=1` | エンジンを動かすブラウザーページのコンソールを表示 |
 
 ブラウザーがない場合は `npx playwright-core install chromium` でインストールできます。
+
+### ブラウザーのサンドボックス
+
+ブラウザーはサンドボックスを有効にしたまま動かします。Ubuntu 23.10 以降では、AppArmor のプロファイルを持つプログラムだけが、サンドボックスに必要なユーザー名前空間を作れます（`/proc/sys/kernel/apparmor_restrict_unprivileged_userns` が `1`）。Google Chrome のパッケージはこのプロファイルを追加し、`vault sync` は最初に Chrome を試すので、Chrome を入れればそのまま動きます。Playwright の Chromium にはプロファイルがないため、`vault sync` はその旨を表示して止まります。Chromium でサンドボックスを使うには、プロファイルを追加します（root で一度だけ）。
+
+```sh
+sudo tee /etc/apparmor.d/tc-books-chromium <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+profile tc-books-chromium @{HOME}/.cache/ms-playwright/chromium-*/chrome-linux*/chrome flags=(unconfined) {
+  userns,
+}
+PROFILE
+sudo apparmor_parser -r /etc/apparmor.d/tc-books-chromium
+```
+
+`TC_BOOKS_NO_SANDBOX=1` はサンドボックスなしでブラウザーを起動します。どちらもできない環境に限って使ってください。ページは tc-books のエンジンしか動かしませんが、ネットワークにはつながります。
 
 ## MCP
 
@@ -153,7 +170,7 @@ MistVault は、帳簿を暗号化して mistl ノードに預け、他の端末
 | `destructive` | 読み取り、編集、削除 |
 | `all` | すべて |
 
-一度も設定していない帳簿は `write` です。これは 0.1 で許可していた範囲と同じです。拒否された呼び出しには、許可するための `mcp access` コマンドが表示されます。CLI は変更のたびには確認しません。それはクライアント側で行ってください。
+一度も設定していない帳簿は `write` です。これは 0.1 で許可していた範囲と同じです。引数は、ツールを動かす前に各ツールの入力スキーマ（型、長さ、金額、行数）で検査します。権限はライブラリにだけ保存されます。`vault sync` のブラウザーには渡さず、金庫にも含まれないため、他の端末やネットワークから変更されることはありません。拒否された呼び出しには、許可するための `mcp access` コマンドが表示されます。CLI は変更のたびには確認しません。それはクライアント側で行ってください。
 
 `tc-books mcp history [--book]` は MCP 経由の変更を、新しい順に番号つきで一覧します。`tc-books mcp undo <n>` は、その変更の直後の状態のままである仕訳に限り、変更を取り消します。アプリの MCP 設定と同じ履歴と取り消しです。MCP で行った変更は `vault sync` でアプリに届きます。
 
@@ -162,7 +179,7 @@ MistVault は、帳簿を暗号化して mistl ノードに預け、他の端末
 ## テスト
 
 - ユニットテスト：`npm run test`
-- エンドツーエンド：`npm run build && MISTL_BIN=<mistl 0.4.0-beta.2 以降> npm run test:e2e`。ブラウザー上の Web アプリ、CLI、CLI の MCP サーバー、独立した mistl インスタンスを、ローカルのリレーとともにすべて同じマシン上で動かします。アプリ・CLI・MCP をまたいだ追加／編集／削除、CLI で作った帳簿が同じ id でアプリに現れること、2つのライブラリが後からの編集に収束し削除を保つこと、`--watch` を確認します。
+- エンドツーエンド：`npm run build && MISTL_BIN=<mistl 0.4.0-beta.2 以降> npm run test:e2e`。ブラウザー上の Web アプリ、CLI、CLI の MCP サーバー、独立した mistl インスタンスを、ローカルのリレーとともにすべて同じマシン上で動かします。アプリ・CLI・MCP をまたいだ追加／編集／削除、CLI で作った帳簿が同じ id でアプリに現れること、2つのライブラリが後からの編集に収束し削除を保つこと、`--watch` を確認します。ブラウザーはサンドボックス付きで起動できればそのまま使い、できなければその旨を表示します。最後のテストは、アプリ自身の MCP を mistl のゲートウェイとペアリングし（`mistl mcp pair`）、`mistl mcp` からツールを呼びます。ペアリング後に mistl がアプリのツールを公開しない問題があるため、todo としています。`E2E_DEBUG=1` でアプリのコンソールを表示し、`E2E_KEEP=1` で mistl のログを含む一時ディレクトリを残します。
 
 ## 未対応
 

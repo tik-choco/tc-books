@@ -7,6 +7,7 @@
 //
 // MISTL_BIN must be a mistl that knows network.signaling_relays (0.4.0-beta.2 or later).
 // TC_BOOKS_BROWSER is the browser to use (default: Playwright's Chromium).
+// E2E_DEBUG=1 prints the console of the app's pages; E2E_KEEP=1 keeps the temporary directory (with mistl's log).
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -28,7 +29,8 @@ const at = (file) => path.join(temp, file)
 const cleanup = []
 after(async () => {
   for (const undo of cleanup.reverse()) await undo()
-  fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5 })
+  if (process.env.E2E_KEEP) console.error(`e2e: kept ${temp}`)
+  else fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5 })
 })
 
 const browserPath = process.env.TC_BOOKS_BROWSER || chromium.executablePath()
@@ -49,8 +51,21 @@ async function until(check, what, ms = 90_000) {
 
 const relay = await startRelay()
 cleanup.push(() => relay.close())
-// The CLI's browser cannot always have its sandbox in test machines; it runs the engine of this repository only.
-const env = { ...process.env, TC_BOOKS_RELAYS: relay.url, TC_BOOKS_NO_SANDBOX: process.env.TC_BOOKS_NO_SANDBOX ?? '1' }
+// The CLI's browser keeps its sandbox where it can start with it. Where it cannot (AppArmor on Ubuntu 23.10 and
+// later, for a browser without a profile: see "Browser sandbox" in docs/cli.md), the test says so and goes on
+// without it; the page runs the engine of this repository only.
+async function sandboxWorks() {
+  if (skip) return true
+  try {
+    await (await chromium.launch({ executablePath: browserPath, chromiumSandbox: true })).close()
+    return true
+  } catch {
+    return false
+  }
+}
+const noSandbox = process.env.TC_BOOKS_NO_SANDBOX ?? (await sandboxWorks() ? '0' : '1')
+if (noSandbox === '1') console.error(`e2e: ${browserPath} cannot start with its sandbox here; the CLI runs it without (TC_BOOKS_NO_SANDBOX=1)`)
+const env = { ...process.env, TC_BOOKS_RELAYS: relay.url, TC_BOOKS_NO_SANDBOX: noSandbox }
 const execute = promisify(execFile)
 const command = (dir, args) => ['--disable-warning=ExperimentalWarning', path.join(root, 'dist-cli/main.js'), ...args, '--json', '--dir', at(dir)]
 
@@ -63,7 +78,11 @@ async function cli(dir, args, input = '') {
 
 /** The CLI's MCP server, as an MCP client starts it. */
 function mcp(dir) {
-  const child = spawn(process.execPath, command(dir, ['mcp']), { env, stdio: ['pipe', 'pipe', 'inherit'] })
+  return rpc(spawn(process.execPath, command(dir, ['mcp']), { env, stdio: ['pipe', 'pipe', 'inherit'] }))
+}
+
+/** An MCP client of a stdio server. */
+function rpc(child) {
   cleanup.push(() => child.kill())
   const waiting = new Map()
   createInterface({ input: child.stdout }).on('line', (line) => {
@@ -87,6 +106,7 @@ function mcp(dir) {
       const { result } = await request('tools/call', { name, arguments: args })
       return result.isError === true && /denied/.test(result.content[0].text)
     },
+    notify: (method, params) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, ...(params ? { params } : {}) })}\n`),
     close: () => child.stdin.end(),
   }
 }
@@ -104,7 +124,7 @@ const app = `http://localhost:${site.address().port}/`
 let browser
 cleanup.push(() => browser?.close())
 async function openApp(storage) {
-  browser ??= await chromium.launch({ executablePath: browserPath })
+  browser ??= await chromium.launch({ executablePath: browserPath, chromiumSandbox: noSandbox !== '1' })
   const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 900 } })
   // Otherwise it would ask for the list of public relays.
   await context.route((url) => url.hostname !== 'localhost', (route) => (route.request().url().endsWith('/relays.json')
@@ -115,18 +135,24 @@ async function openApp(storage) {
   }, storage)
   const page = await context.newPage()
   page.on('pageerror', (error) => console.error('page error:', error.message))
+  if (process.env.E2E_DEBUG) page.on('console', (message) => console.error('[app]', message.text()))
   await page.goto(`${app}#/journal`)
   return page
 }
 
 // ---- MistVault -----------------------------------------------------------------------
 
+const mistlArgs = ['--instance', 'tc-books-e2e', '--state-dir', at('mistl')]
+const mistl = (...args) => execute(process.env.MISTL_BIN, [...mistlArgs, ...args], { timeout: 60_000, cwd: temp })
+
 test('the web app, the CLI and MCP share the same books through MISTL', { skip, timeout: 600_000 }, async () => {
-  const mistl = (...args) => execute(process.env.MISTL_BIN, ['--instance', 'tc-books-e2e', '--state-dir', at('mistl'), ...args], { timeout: 60_000, cwd: temp })
   fs.mkdirSync(at('mistl'), { mode: 0o777 })
   fs.chmodSync(at('mistl'), 0o777)
   const { room } = await cli('cli', ['vault', 'enable'])
-  await mistl('config', 'set', 'network.signaling_relays', JSON.stringify([relay.url]))
+  await mistl('config', 'set', 'network.signaling_relays', JSON.stringify([relay.url])).catch((error) => {
+    // Released mistl up to 0.4.0-beta.1 does not have it; a build of mistl's main branch does.
+    throw new Error(`${process.env.MISTL_BIN} cannot use a relay of this test (network.signaling_relays): use a mistl that can\n${error.stderr ?? error.message}`)
+  })
   // Only this machine: no STUN.
   await mistl('config', 'set', 'network.ice_servers', '[]')
   await mistl('escrow', 'rooms', 'add', room)
@@ -233,4 +259,75 @@ test('vault sync --watch carries the edits of other commands while it runs', { s
 
   child.kill('SIGINT')
   assert.equal(await done, 0, stderr)
+})
+
+// ---- The app's MCP, through the mistl gateway -------------------------------------------
+
+// Known gap (2026-12-09, mistl dev build with @tik-choco/mistlib-mcp 0.2.0): the origin pairing succeeds and the
+// app shows "Connected", but mistl never asks to approve the namespace, so no tools are published. mistl's
+// gateway drops the error of the provider's registration without logging it (mcp/secure/service.rs), so the
+// cause has to be found in mistl. Reported as todo until then; it runs and shows where it stops.
+const gatewayTodo = 'mistl never reviews the namespace catalog of the paired app'
+test('an MCP client reaches the app through the mistl gateway, within the scopes chosen in the app', { skip, todo: skip ? false : gatewayTodo, timeout: 600_000 }, async () => {
+  // Uses the mistl node of the first test.
+  const page = await openApp({})
+  await page.goto(`${app}#/settings`)
+  await page.getByRole('button', { name: 'Enable MCP' }).click()
+
+  // The owner pairs in mistl, granting writes but not deletions, and answers both approvals.
+  const pair = spawn(process.env.MISTL_BIN, [...mistlArgs, 'mcp', 'pair', '--write'], { cwd: temp, stdio: ['pipe', 'pipe', 'pipe'] })
+  cleanup.push(() => pair.kill())
+  let said = ''
+  let answered = 0
+  const requests = []
+  pair.stdout.on('data', (data) => {
+    said += data
+    const asked = said.split('Approve? [y/N]').length - 1
+    for (; answered < asked; answered++) pair.stdin.write('y\n')
+  })
+  pair.stderr.on('data', (data) => { said += data })
+  const paired = new Promise((resolve) => pair.on('close', resolve))
+  const code = await until(() => said.match(/Pairing code \(expires in 120 seconds\): (\S+)/)?.[1], 'the pairing code', 30_000)
+
+  // In the app: the code, and the scope of the book (additions only).
+  await page.getByLabel('One-time code').fill(code)
+  await page.locator('.settings-mcp-scopes select').first().selectOption('write')
+  await page.getByRole('button', { name: 'Pair', exact: true }).click()
+  assert.equal(await paired, 0, said)
+  for (const match of said.matchAll(/"origin": "([^"]+)"/g)) requests.push(match[1])
+  assert.ok(requests.includes(new URL(app).origin), said)
+
+  // An MCP client of mistl sees the app's tools once the namespace is published.
+  const agent = rpc(spawn(process.env.MISTL_BIN, [...mistlArgs, 'mcp'], { cwd: temp, stdio: ['pipe', 'pipe', 'inherit'] }))
+  const init = await agent.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } })
+  assert.ok(init.result, JSON.stringify(init))
+  agent.notify('notifications/initialized')
+  const names = await until(async () => {
+    const { result } = await agent.request('tools/list', {})
+    const found = (result?.tools ?? []).map((tool) => tool.name)
+    return found.includes('tc-books__add_journal_entry') ? found : null
+  }, 'the tools of the app', 120_000)
+  assert.ok(names.includes('tc-books__list_books'), names.join(', '))
+
+  const { books, activeBookId } = await agent.call('tc-books__list_books', {})
+  assert.ok(books.some((book) => book.id === activeBookId), JSON.stringify(books))
+  const added = await agent.call('tc-books__add_journal_entry', {
+    bookId: activeBookId, date: '2026-12-02', description: 'Gateway taxi',
+    lines: [{ accountId: 'transport', debit: 640, credit: 0 }, { accountId: 'cash', debit: 0, credit: 640 }],
+  })
+  assert.equal(added.entry.description, 'Gateway taxi')
+  // The app keeps it, and lists it as a change made through MCP.
+  await page.goto(`${app}#/journal`)
+  await page.getByText('Gateway taxi').waitFor({ timeout: 60_000 })
+
+  // Editing is destructive: neither mistl's grant nor the book's scope allow it, and the entry stays.
+  const { result, error } = await agent.request('tools/call', {
+    name: 'tc-books__update_journal_entry', arguments: { bookId: activeBookId, entryId: added.entry.id, description: 'Changed by the agent' },
+  })
+  assert.ok(error || result?.isError, JSON.stringify(result))
+  await page.reload()
+  await page.getByText('Gateway taxi').waitFor({ timeout: 60_000 })
+  assert.equal(await page.getByText('Changed by the agent').count(), 0)
+  agent.close()
+  await page.context().close()
 })

@@ -20,8 +20,11 @@ Register "tc-books mcp" as a stdio server in an MCP client. The scopes are those
 kept for the CLI's library: a book that was never set allows read and write. Unlike the app, the CLI does
 not ask before each change; that is up to the client.`;
 
-/** Scopes of the CLI's MCP, by book. Kept in the library, apart from the app's pairing-bound scopes. */
-const ACCESS_KEY = 'tc-books:cli-mcp-access-v1';
+/**
+ * Scopes of the CLI's MCP, by book. Kept in the library, apart from the app's pairing-bound scopes, and never
+ * given to the browser of "vault sync" (see cli/sync.ts), so that nothing that talks to the network can change them.
+ */
+export const ACCESS_KEY = 'tc-books:cli-mcp-access-v1';
 const CLI_SCOPES = ['none', 'read', 'write', 'destructive', 'all'] as const;
 type CliScope = typeof CLI_SCOPES[number];
 /** As tc-books 0.1 served every book with read and add. */
@@ -57,30 +60,54 @@ function matchesType(type: unknown, value: unknown): boolean {
   switch (type) {
     case 'string': return typeof value === 'string';
     case 'integer': return Number.isInteger(value);
+    case 'number': return typeof value === 'number' && Number.isFinite(value);
+    case 'boolean': return typeof value === 'boolean';
     case 'array': return Array.isArray(value);
     case 'object': return isObject(value);
     default: return true;
   }
 }
 
-/** Minimal check against an input schema: required, unknown properties, simple types and enums. */
-function checkArguments(schema: Json, args: Json): void {
-  const properties = isObject(schema.properties) ? schema.properties : {};
-  const required = Array.isArray(schema.required) ? schema.required : [];
-  for (const key of required) {
-    if (args[String(key)] === undefined) throw new Error(`Missing argument: ${String(key)}`);
+/**
+ * Checks a value against the subset of JSON Schema that the book tools use: types, enums, required and unknown
+ * properties, string and array lengths, numeric bounds and array items. In the app the mistl gateway and the
+ * provider SDK check the full schema; here nothing else would, so every constraint the tools declare is checked.
+ */
+function checkValue(schema: Json, value: unknown, path: string): void {
+  const at = `Argument ${path}`;
+  if (schema.type !== undefined && !matchesType(schema.type, value)) throw new Error(`${at} must be of type ${String(schema.type)}`);
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) throw new Error(`${at} must be one of: ${schema.enum.join(', ')}`);
+  if (typeof value === 'string') {
+    const length = [...value].length;
+    if (typeof schema.minLength === 'number' && length < schema.minLength) throw new Error(`${at} must have at least ${schema.minLength} characters`);
+    if (typeof schema.maxLength === 'number' && length > schema.maxLength) throw new Error(`${at} must have at most ${schema.maxLength} characters`);
   }
-  for (const [key, value] of Object.entries(args)) {
-    const property = properties[key];
-    if (!isObject(property)) {
-      if (schema.additionalProperties === false) throw new Error(`Unknown argument: ${key}`);
-      continue;
+  if (typeof value === 'number') {
+    if (typeof schema.minimum === 'number' && value < schema.minimum) throw new Error(`${at} must be at least ${schema.minimum}`);
+    if (typeof schema.maximum === 'number' && value > schema.maximum) throw new Error(`${at} must be at most ${schema.maximum}`);
+  }
+  if (Array.isArray(value)) {
+    if (typeof schema.minItems === 'number' && value.length < schema.minItems) throw new Error(`${at} must have at least ${schema.minItems} items`);
+    if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) throw new Error(`${at} must have at most ${schema.maxItems} items`);
+    if (isObject(schema.items)) value.forEach((item, index) => checkValue(schema.items as Json, item, `${path}[${index}]`));
+  }
+  if (isObject(value) && (schema.properties !== undefined || schema.required !== undefined || schema.additionalProperties !== undefined)) {
+    const properties = isObject(schema.properties) ? schema.properties : {};
+    const name = (key: string) => (path ? `${path}.${key}` : key);
+    for (const key of Array.isArray(schema.required) ? schema.required : []) {
+      if (value[String(key)] === undefined) throw new Error(`Missing argument: ${name(String(key))}`);
     }
-    if (!matchesType(property.type, value)) throw new Error(`Argument ${key} must be of type ${String(property.type)}`);
-    if (Array.isArray(property.enum) && !property.enum.includes(value)) {
-      throw new Error(`Argument ${key} must be one of: ${property.enum.join(', ')}`);
+    for (const [key, item] of Object.entries(value)) {
+      const property = properties[key];
+      if (isObject(property)) checkValue(property, item, name(key));
+      else if (schema.additionalProperties === false) throw new Error(`Unknown argument: ${name(key)}`);
     }
   }
+}
+
+/** Checks tool arguments against the tool's input schema. */
+export function checkArguments(schema: Json, args: Json): void {
+  checkValue(schema, args, '');
 }
 
 export async function serveMcp(store: Store, input: NodeJS.ReadableStream, send: (message: object) => void): Promise<void> {

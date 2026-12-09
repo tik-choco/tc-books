@@ -7,6 +7,7 @@ import type { Page } from 'playwright-core';
 import { withEngine } from './browser.ts';
 import { note } from './command.ts';
 import type { Io } from './command.ts';
+import { ACCESS_KEY } from './mcp.ts';
 import type { Library } from './store.ts';
 
 type Round = Awaited<ReturnType<Window['engine']['round']>>;
@@ -31,11 +32,14 @@ export function untilStopped(): Promise<void> {
 }
 
 /**
- * Kept only in the browser of one run. As in TC Presenter, each run is a new
- * node: a mistl node keeps answering the connection of the last run with the
- * same id, so that run's requests would time out.
+ * Keys that never cross between the library and the browser.
+ * - The node id is kept only in the browser of one run. As in TC Presenter,
+ *   each run is a new node: a mistl node keeps answering the connection of the
+ *   last run with the same id, so that run's requests would time out.
+ * - The CLI's MCP permissions stay in the library: the page does not need them,
+ *   and what it writes must not be able to widen them.
  */
-const EPHEMERAL = new Set(['tc-books:node-id']);
+const EPHEMERAL = new Set(['tc-books:node-id', ACCESS_KEY]);
 
 /** The library without what each run makes anew. */
 export function seed(library: Library): Map<string, string> {
@@ -47,9 +51,17 @@ export function seed(library: Library): Map<string, string> {
 /** Keeps the library and the page's localStorage in step. */
 function mirror(library: Library, page: Page) {
   let base = seed(library);
+  // One step at a time: a step that read the page before another one wrote to it would take the page's older
+  // values for edits and copy them over the library's.
+  let queue: Promise<unknown> = Promise.resolve();
+  const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
+    const done = queue.then(work);
+    queue = done.catch(() => {});
+    return done;
+  };
   return {
     /** Returns how many keys went each way. */
-    async step(): Promise<{ toLibrary: number; toPage: number }> {
+    step: () => exclusive(async (): Promise<{ toLibrary: number; toPage: number }> => {
       const inPage = new Map(Object.entries(await page.evaluate(() => window.engine.dump())).filter(([key]) => !EPHEMERAL.has(key)));
       const toPage: [string, string | null][] = [];
       let toLibrary = 0;
@@ -71,9 +83,21 @@ function mirror(library: Library, page: Page) {
         }
         base = next;
       });
-      if (toPage.length) await page.evaluate((changes) => window.engine.apply(changes), toPage);
+      if (toPage.length) {
+        try {
+          await page.evaluate((changes) => window.engine.apply(changes), toPage);
+        } catch (error) {
+          // The page still has its own values: the next step must send the library's again, not take the page's.
+          for (const [key] of toPage) {
+            const value = inPage.get(key);
+            if (value === undefined) base.delete(key);
+            else base.set(key, value);
+          }
+          throw error;
+        }
+      }
       return { toLibrary, toPage: toPage.length };
-    },
+    }),
   };
 }
 
@@ -115,11 +139,16 @@ export async function syncLibrary(io: Io, library: Library, { watch, seconds }: 
     const every = (ms: number, work: () => Promise<unknown>) => setInterval(() => {
       running = running.then(work).then(() => {}, (error: Error) => note(io, error.message));
     }, ms);
-    const timers = [every(2_000, () => keys.step()), every(60_000, async () => { result = await round(); })];
+    // A round that never ends (a connection that stalls without failing) must not hold back the copies of later
+    // edits, nor Ctrl+C: it gives up after --wait seconds, and the next round tries again.
+    const timers = [every(2_000, () => keys.step()), every(60_000, async () => {
+      result = await withTimeout(round(), seconds, 'No mistl node that keeps this vault answered in time; trying again in a minute');
+    })];
     await stopped;
     timers.forEach(clearInterval);
     await running;
-    await withTimeout(round(), 30, 'The last edits were not synced').catch((error: Error) => note(io, error.message));
+    // Edits of the last seconds reach the page first, so that this round saves them.
+    await withTimeout(keys.step().then(round), 30, 'The last edits were not synced').catch((error: Error) => note(io, error.message));
     return result;
   });
 }

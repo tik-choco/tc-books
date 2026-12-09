@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { run } from './app.ts';
+import { ACCESS_KEY, checkArguments } from './mcp.ts';
+import { openLibrary } from './store.ts';
+import { seed } from './sync.ts';
 import type { Io } from './app.ts';
 
 const dirs: string[] = [];
@@ -422,6 +425,71 @@ describe('mcp', () => {
     expect(replies.some((reply) => reply.id === undefined)).toBe(false);
 
     expect((await json(dir, ['entries', '--book', 'Home'])).entries).toHaveLength(1);
+  });
+});
+
+describe('mcp arguments', () => {
+  const addSchema = {
+    type: 'object',
+    properties: {
+      bookId: { type: 'string', minLength: 1 },
+      description: { type: 'string', maxLength: 5 },
+      lines: {
+        type: 'array', minItems: 2, maxItems: 3,
+        items: { type: 'object', properties: { accountId: { type: 'string' }, debit: { type: 'integer', minimum: 0, maximum: 100 } }, required: ['accountId', 'debit'], additionalProperties: false },
+      },
+    },
+    required: ['bookId', 'lines'],
+    additionalProperties: false,
+  };
+  const line = (debit: unknown) => ({ accountId: 'cash', debit });
+  const check = (args: Record<string, unknown>) => () => checkArguments(addSchema, args);
+
+  it('checks lengths, bounds and the items of arrays, as the schema declares', () => {
+    expect(check({ bookId: 'b', description: '12345', lines: [line(0), line(100)] })).not.toThrow();
+    expect(check({ bookId: '', lines: [line(0), line(0)] })).toThrow('Argument bookId must have at least 1 characters');
+    expect(check({ bookId: 'b', description: '123456', lines: [line(0), line(0)] })).toThrow('at most 5 characters');
+    expect(check({ bookId: 'b', lines: [line(0)] })).toThrow('Argument lines must have at least 2 items');
+    expect(check({ bookId: 'b', lines: [line(0), line(0), line(0), line(0)] })).toThrow('at most 3 items');
+    expect(check({ bookId: 'b', lines: [line(0), line(-1)] })).toThrow('Argument lines[1].debit must be at least 0');
+    expect(check({ bookId: 'b', lines: [line(0), line('9')] })).toThrow('Argument lines[1].debit must be of type integer');
+    expect(check({ bookId: 'b', lines: [line(0), { accountId: 'cash' }] })).toThrow('Missing argument: lines[1].debit');
+    expect(check({ bookId: 'b', lines: [line(0), { ...line(0), note: 'x' }] })).toThrow('Unknown argument: lines[1].note');
+    expect(check({ lines: [line(0), line(0)] })).toThrow('Missing argument: bookId');
+  });
+
+  it('rejects an over-long description before the tool runs', async () => {
+    const dir = tempDir();
+    const input = new PassThrough();
+    const out: string[] = [];
+    const done = run(['--dir', dir, 'mcp'], { ...makeIo(dir, '', out, []), stdinStream: input });
+    input.end(`${JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'add_journal_entry', arguments: { bookId: 'default', date: '2026-03-02', description: 'x'.repeat(501), lines: [{ accountId: 'dining', debit: 1, credit: 0 }, { accountId: 'cash', debit: 0, credit: 1 }] } },
+    })}\n`);
+    expect(await done).toBe(0);
+    const reply = JSON.parse(out.join('').trim());
+    expect(reply.result.isError).toBe(true);
+    expect(reply.result.content[0].text).toContain('at most 500 characters');
+    expect((await json(dir, ['entries', '--book', 'default'])).entries).toHaveLength(0);
+  });
+});
+
+describe('vault sync seed', () => {
+  it('keeps the node id and the MCP permissions out of the browser', async () => {
+    const dir = tempDir();
+    await json(dir, ['mcp', 'access', 'default', 'all']);
+    const library = openLibrary(dir);
+    try {
+      library.storage.setItem('tc-books:node-id', 'dummy-node');
+      expect(library.snapshot().has(ACCESS_KEY)).toBe(true);
+      const copy = seed(library);
+      expect(copy.has(ACCESS_KEY)).toBe(false);
+      expect(copy.has('tc-books:node-id')).toBe(false);
+      expect(copy.size).toBeGreaterThan(0);
+    } finally {
+      library.close();
+    }
   });
 });
 
