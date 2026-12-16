@@ -70,6 +70,11 @@ export function ReceiptsView(): JSX.Element {
     </span>;
   }
 
+  // 敬称「様」は日本語表示のときだけ付ける（印刷される領収書には常に付く）。
+  function payerLabel(receipt: IssuedReceipt) {
+    return locale === "ja" ? formatPayerName(receipt.payerName) : receipt.payerName;
+  }
+
   function openForm() {
     setModal({ kind: "form" });
   }
@@ -84,7 +89,7 @@ export function ReceiptsView(): JSX.Element {
 
   function handleDelete(receipt: IssuedReceipt) {
     const ok = confirm(
-      `この領収書を削除しますか?\n${formatReceiptNo(receipt.issueNo)} ${formatPayerName(receipt.payerName)}\n※紐づく仕訳がある場合、仕訳は削除されません`,
+      t.receiptConfirmDelete.replace("{receipt}", () => `${formatReceiptNo(receipt.issueNo)} ${payerLabel(receipt)}`),
     );
     if (!ok) return;
     deleteIssuedReceipt(receipt.id);
@@ -100,11 +105,11 @@ export function ReceiptsView(): JSX.Element {
         <div class="rv-toolbar">
           <div class="rv-heading">
             <span class="rv-title" role="heading" aria-level={1}>{t.receiptIssuing}</span>
-            <span class="rv-subtitle">受け取った金銭に対して、相手に渡す領収書を発行します</span>
+            <span class="rv-subtitle">{t.receiptSubtitle}</span>
           </div>
           <div class="rv-actions">
             <button type="button" class="rv-btn rv-btn-primary" onClick={openForm}>
-              <Plus size={15} /> 新規発行
+              <Plus size={15} /> {t.receiptNew}
             </button>
           </div>
         </div>
@@ -112,8 +117,8 @@ export function ReceiptsView(): JSX.Element {
         {receipts.length === 0 ? (
           <div class="rv-empty">
             <ReceiptJapaneseYen size={28} />
-            <p class="rv-empty-title">まだ発行した領収書がありません</p>
-            <p class="rv-empty-sub">上の「新規発行」から領収書を作成できます。</p>
+            <p class="rv-empty-title">{t.receiptEmptyTitle}</p>
+            <p class="rv-empty-sub">{t.receiptEmptyHint}</p>
           </div>
         ) : (
           <div class="rv-table-wrap">
@@ -121,12 +126,12 @@ export function ReceiptsView(): JSX.Element {
               <thead>
                 <tr>
                   <th>No</th>
-                  <th>発行日</th>
-                  <th>宛名</th>
-                  <th>金額</th>
-                  <th>但し書き</th>
-                  <th>仕訳</th>
-                  <th>操作</th>
+                  <th>{t.receiptIssueDate}</th>
+                  <th>{t.receiptPayer}</th>
+                  <th>{t.amount}</th>
+                  <th>{t.receiptNote}</th>
+                  <th>{t.receiptJournalEntry}</th>
+                  <th>{t.actions}</th>
                 </tr>
               </thead>
               <tbody>
@@ -134,12 +139,12 @@ export function ReceiptsView(): JSX.Element {
                   <tr key={r.id}>
                     <td class="rv-no">{formatReceiptNo(r.issueNo)}{conflictNotice(r)}</td>
                     <td class="rv-date">{r.issueDate}</td>
-                    <td>{formatPayerName(r.payerName)}</td>
+                    <td>{payerLabel(r)}</td>
                     <td class="num">{formatYen(r.amount)}</td>
                     <td class="rv-note-cell">{r.note}</td>
                     <td>
                       {r.journalEntryId ? (
-                        <span class="rv-badge">仕訳済</span>
+                        <span class="rv-badge">{t.receiptJournalRecorded}</span>
                       ) : (
                         <span class="rv-badge rv-badge--none">—</span>
                       )}
@@ -150,8 +155,8 @@ export function ReceiptsView(): JSX.Element {
                           type="button"
                           class="rv-icon-btn"
                           onClick={() => openPreview(r)}
-                          title="印刷"
-                          aria-label="印刷"
+                          title={t.receiptPrint}
+                          aria-label={t.receiptPrint}
                         >
                           <Printer size={15} />
                         </button>
@@ -159,8 +164,8 @@ export function ReceiptsView(): JSX.Element {
                           type="button"
                           class="rv-icon-btn rv-icon-btn--danger"
                           onClick={() => handleDelete(r)}
-                          title="削除"
-                          aria-label="削除"
+                          title={t.delete}
+                          aria-label={t.delete}
                         >
                           <Trash2 size={15} />
                         </button>
@@ -183,6 +188,7 @@ export function ReceiptsView(): JSX.Element {
 function ReceiptIssueForm(props: { onClose: () => void; onIssued: (receipt: IssuedReceipt) => void }): JSX.Element {
   const { onClose, onIssued } = props;
   const locale = useLocale();
+  const t = messages[locale];
 
   const methods = useMemo(() => paymentMethods(), []);
   const incomeCategories = useMemo(() => quickIncomeCategories(), []);
@@ -227,7 +233,7 @@ function ReceiptIssueForm(props: { onClose: () => void; onIssued: (receipt: Issu
       issuerName: issuerName.trim(),
     };
 
-    const inputErrors = validateReceiptInput(input);
+    const inputErrors = validateReceiptInput(input, locale);
     if (inputErrors.length > 0) {
       setErrors(inputErrors);
       return;
@@ -240,7 +246,7 @@ function ReceiptIssueForm(props: { onClose: () => void; onIssued: (receipt: Issu
       const entry = buildReceiptJournalEntry(receipt, methodId, revenueId);
       const entryErrors = validateEntry(entry);
       if (entryErrors.length > 0) {
-        setErrors(entryErrors);
+        setErrors(locale === "ja" ? entryErrors : [t.quickEntryFailed]);
         return;
       }
       upsertEntry(entry);
@@ -263,32 +269,33 @@ function ReceiptIssueForm(props: { onClose: () => void; onIssued: (receipt: Issu
         if (pointerDownOnOverlay.current && e.target === e.currentTarget) onClose();
       }}
     >
-      <div class="rv-panel" role="dialog" aria-modal="true" aria-label="新規発行" onClick={(e) => e.stopPropagation()}>
+      <div class="rv-panel" role="dialog" aria-modal="true" aria-label={t.receiptFormTitle} onClick={(e) => e.stopPropagation()}>
         <div class="rv-modal-header">
-          <h2 class="rv-modal-title">領収書を発行</h2>
-          <button type="button" class="rv-close" onClick={onClose} title="閉じる" aria-label="閉じる">
+          <h2 class="rv-modal-title">{t.receiptFormTitle}</h2>
+          <button type="button" class="rv-close" onClick={onClose} title={t.close} aria-label={t.close}>
             <X size={18} />
           </button>
         </div>
 
         <div class="rv-modal-body">
+          {locale !== "ja" && <p class="rv-format-hint">{t.receiptFormatHint}</p>}
           <div class="rv-payer-row">
             <label class="rv-field">
-              <span>宛名</span>
+              <span>{t.receiptPayer}</span>
               <input
                 value={payerName}
-                placeholder="例: 山田太郎"
+                placeholder={t.receiptPayerExample}
                 onInput={(e) => setPayerName(e.currentTarget.value)}
               />
             </label>
             <button type="button" class="rv-inline-btn" onClick={() => setPayerName("上様")}>
-              上様
+              {t.receiptUnnamedPayer}
             </button>
           </div>
 
           <div class="rv-field-row">
             <label class="rv-field">
-              <span>金額</span>
+              <span>{t.amount}</span>
               <input
                 type="number"
                 min={1}
@@ -299,21 +306,21 @@ function ReceiptIssueForm(props: { onClose: () => void; onIssued: (receipt: Issu
               />
             </label>
             <label class="rv-field">
-              <span>発行日</span>
+              <span>{t.receiptIssueDate}</span>
               <input type="date" value={issueDate} onInput={(e) => setIssueDate(e.currentTarget.value)} />
             </label>
           </div>
 
           <label class="rv-field">
-            <span>但し書き</span>
+            <span>{t.receiptNote}</span>
             <input value={note} onInput={(e) => setNote(e.currentTarget.value)} />
           </label>
 
           <label class="rv-field">
-            <span>発行者名</span>
+            <span>{t.receiptIssuer}</span>
             <input
               value={issuerName}
-              placeholder="例: 山田花子 / 〇〇サークル"
+              placeholder={t.receiptIssuerExample}
               onInput={(e) => setIssuerName(e.currentTarget.value)}
             />
           </label>
@@ -324,14 +331,14 @@ function ReceiptIssueForm(props: { onClose: () => void; onIssued: (receipt: Issu
               checked={recordJournal}
               onChange={(e) => setRecordJournal(e.currentTarget.checked)}
             />
-            <span>売上として仕訳にも記録する</span>
+            <span>{t.receiptRecordJournal}</span>
           </label>
 
           {recordJournal ? (
             <div class="rv-journal-fields">
               <div class="rv-field-row">
                 <label class="rv-field rv-field--grow">
-                  <span>受取手段</span>
+                  <span>{t.receiptMethod}</span>
                   <select value={methodId} onChange={(e) => setMethodId(e.currentTarget.value)}>
                     {methods.map((a) => (
                       <option key={a.id} value={a.id}>
@@ -341,7 +348,7 @@ function ReceiptIssueForm(props: { onClose: () => void; onIssued: (receipt: Issu
                   </select>
                 </label>
                 <label class="rv-field rv-field--grow">
-                  <span>収益科目</span>
+                  <span>{t.receiptRevenueAccount}</span>
                   <select value={revenueId} onChange={(e) => setRevenueId(e.currentTarget.value)}>
                     {incomeCategories.map((a) => (
                       <option key={a.id} value={a.id}>
@@ -365,10 +372,10 @@ function ReceiptIssueForm(props: { onClose: () => void; onIssued: (receipt: Issu
 
         <div class="rv-modal-footer">
           <button type="button" class="rv-btn rv-btn-ghost" onClick={onClose}>
-            キャンセル
+            {t.cancel}
           </button>
           <button type="button" class="rv-btn rv-btn-primary" onClick={handleSubmit}>
-            発行する
+            {t.receiptIssue}
           </button>
         </div>
       </div>
@@ -378,6 +385,7 @@ function ReceiptIssueForm(props: { onClose: () => void; onIssued: (receipt: Issu
 
 function ReceiptPreviewModal(props: { receipt: IssuedReceipt; conflict?: JSX.Element; onClose: () => void }): JSX.Element {
   const { receipt, onClose } = props;
+  const t = messages[useLocale()];
   const pointerDownOnOverlay = useRef(false);
   const sheetWrapRef = useRef<HTMLDivElement>(null);
   const [saving, setSaving] = useState(false);
@@ -400,7 +408,7 @@ function ReceiptPreviewModal(props: { receipt: IssuedReceipt; conflict?: JSX.Ele
       downloadBlob(blob, receiptPngFileName(receipt));
     } catch (e) {
       alert(
-        "画像の保存に失敗しました。「印刷」からPDF保存もできます。\n" +
+        t.receiptSaveFailed + "\n" +
           (e instanceof Error ? e.message : String(e)),
       );
     } finally {
@@ -423,12 +431,12 @@ function ReceiptPreviewModal(props: { receipt: IssuedReceipt; conflict?: JSX.Ele
         class="rv-panel rv-panel--wide"
         role="dialog"
         aria-modal="true"
-        aria-label="印刷プレビュー"
+        aria-label={t.receiptPreview}
         onClick={(e) => e.stopPropagation()}
       >
         <div class="rv-modal-header">
-          <h2 class="rv-modal-title">印刷プレビュー</h2>
-          <button type="button" class="rv-close" onClick={onClose} title="閉じる" aria-label="閉じる">
+          <h2 class="rv-modal-title">{t.receiptPreview}</h2>
+          <button type="button" class="rv-close" onClick={onClose} title={t.close} aria-label={t.close}>
             <X size={18} />
           </button>
         </div>
@@ -442,13 +450,13 @@ function ReceiptPreviewModal(props: { receipt: IssuedReceipt; conflict?: JSX.Ele
 
         <div class="rv-modal-footer">
           <button type="button" class="rv-btn rv-btn-ghost" onClick={onClose}>
-            閉じる
+            {t.close}
           </button>
           <button type="button" class="rv-btn rv-btn-ghost" disabled={saving} onClick={handleSavePng}>
-            <ImageDown size={15} /> {saving ? "保存中…" : "PNG保存"}
+            <ImageDown size={15} /> {saving ? t.receiptSaving : t.receiptSavePng}
           </button>
           <button type="button" class="rv-btn rv-btn-primary" onClick={triggerPrint}>
-            <Printer size={15} /> 印刷
+            <Printer size={15} /> {t.receiptPrint}
           </button>
         </div>
       </div>

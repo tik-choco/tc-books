@@ -344,6 +344,12 @@
 
 /* --- Form fields ------------------------------------------------------------ */
 
+.rv-format-hint {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-subtle);
+}
+
 .rv-field-row {
   display: flex;
   gap: var(--space-3);
@@ -380,6 +386,7 @@
 
 .rv-payer-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: var(--space-2);
 }

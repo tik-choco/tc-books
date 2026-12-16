@@ -4,6 +4,8 @@
 
 import type { IssuedReceipt, JournalEntry, ReceiptIssueInput } from "../types";
 import { buildQuickEntry } from "./journal";
+import type { Locale } from "./locale";
+import { messages } from "./messages";
 
 // Every participant chooses the same original when timestamps tie.
 export function receiptNumberConflicts(receipts: IssuedReceipt[]): Map<string, "original" | "later"> {
@@ -44,29 +46,30 @@ export function formatPayerName(payerName: string): string {
 
 /**
  * 検証: 宛名・但し書き・発行者名はtrim後非空 / 金額は正の整数 / 発行日はYYYY-MM-DD。
- * エラーメッセージ(日本語)の配列、空配列=OK
+ * locale に応じたエラーメッセージの配列、空配列=OK
  */
-export function validateReceiptInput(input: ReceiptIssueInput): string[] {
+export function validateReceiptInput(input: ReceiptIssueInput, locale: Locale = "ja"): string[] {
+  const t = messages[locale];
   const errors: string[] = [];
 
   if (input.payerName.trim() === "") {
-    errors.push("宛名を入力してください");
+    errors.push(t.receiptPayerRequired);
   }
 
   if (!Number.isInteger(input.amount) || input.amount <= 0) {
-    errors.push("金額は1円以上の整数で入力してください");
+    errors.push(t.receiptAmountInvalid);
   }
 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.issueDate)) {
-    errors.push("発行日はYYYY-MM-DD形式で入力してください");
+    errors.push(t.receiptDateInvalid);
   }
 
   if (input.note.trim() === "") {
-    errors.push("但し書きを入力してください");
+    errors.push(t.receiptNoteRequired);
   }
 
   if (input.issuerName.trim() === "") {
-    errors.push("発行者名を入力してください");
+    errors.push(t.receiptIssuerRequired);
   }
 
   return errors;

@@ -24,6 +24,7 @@ beforeEach(() => { localStorage.clear(); blobs.clear(); root = document.createEl
 afterEach(() => { act(() => render(null, root)); root.remove(); localStorage.clear(); vi.unstubAllGlobals(); });
 
 it("refreshes an open issuer form while preserving an unfinished edit", () => {
+  localStorage.setItem("tc-books:locale", "ja");
   saveReceiptIssuerName("Original");
   act(() => render(<ReceiptsView />, root));
   const open = [...root.querySelectorAll("button")].find(button => button.textContent?.includes("新規発行"))!;
@@ -36,6 +37,41 @@ it("refreshes an open issuer form while preserving an unfinished edit", () => {
   act(() => { issuer.value = "Unfinished"; issuer.dispatchEvent(new Event("input", { bubbles: true })); });
   act(() => saveReceiptIssuerName("Later restore"));
   expect(issuer.value).toBe("Unfinished");
+});
+
+it.each([
+  ["ja", "新規発行", "まだ発行した領収書がありません", "領収書を発行", "宛名を入力してください", "発行する", "印刷プレビュー"],
+  ["en", "New receipt", "No receipts issued yet", "Issue a receipt", "Enter the payer's name", "Issue receipt", "Print preview"],
+  ["zh-CN", "新建收据", "尚未开具收据", "开具收据", "请输入付款人", "开具", "打印预览"],
+])("opens the issue form and issues a receipt in %s", (locale, open, empty, title, payerError, issue, preview) => {
+  localStorage.setItem("tc-books:locale", locale);
+  saveReceiptIssuerName("Club");
+  act(() => render(<ReceiptsView />, root));
+  const click = (label: string) => act(() =>
+    [...root.querySelectorAll("button")].find(button => button.textContent?.trim() === label)!.click());
+  const kana = /[ぁ-んァ-ヶ]/;
+  expect(root.querySelector(".rv-empty-title")?.textContent).toBe(empty);
+  expect(kana.test(root.textContent!)).toBe(locale === "ja");
+
+  click(open);
+  const dialog = () => root.querySelector('[role="dialog"]')!;
+  expect(dialog().getAttribute("aria-label")).toBe(title);
+  expect(dialog().querySelector("h2")?.textContent).toBe(title);
+  // The hint quotes the Japanese description that is prefilled for the printed receipt.
+  expect(kana.test(dialog().textContent!.replace("お品代として", ""))).toBe(locale === "ja");
+
+  click(issue);
+  expect(dialog().querySelector(".rv-errors")?.textContent).toContain(payerError);
+  const [payer, amount] = dialog().querySelectorAll<HTMLInputElement>("input");
+  act(() => {
+    payer.value = "Dummy"; payer.dispatchEvent(new Event("input", { bubbles: true }));
+    amount.value = "500"; amount.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  click(issue);
+  expect(dialog().querySelector("h2")?.textContent).toBe(preview);
+  expect(loadIssuedReceipts()).toMatchObject([{ payerName: "Dummy", amount: 500, issuerName: "Club" }]);
+  expect(root.querySelector("tbody")?.textContent).toContain(locale === "ja" ? "Dummy 様" : "Dummy");
+  expect(root.querySelector("tbody")?.textContent?.includes("様")).toBe(locale === "ja");
 });
 
 it.each([
@@ -121,7 +157,7 @@ it.each([
     note: "Dues", issuerName: "Club", journalEntryId: "payment", createdAt: "2026-01-02T00:00:00Z" };
   upsertIssuedReceipt(record);
   act(() => render(<ReceiptsView />, root));
-  act(() => root.querySelector<HTMLButtonElement>('button[aria-label="印刷"]')!.click());
+  act(() => root.querySelector<HTMLButtonElement>('tbody .rv-icon-btn')!.click());
   act(() => upsertIssuedReceipt({ ...record, id: "original", createdAt: "2026-01-01T00:00:00Z" }));
   const dialog = root.querySelector('[role="dialog"]')!;
   expect([...root.querySelectorAll("tbody tr")].every(row => row.textContent?.includes(message))).toBe(true);
