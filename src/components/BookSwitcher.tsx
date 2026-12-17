@@ -14,7 +14,9 @@ import "../styles/bookSwitcher.css";
 export const BOOK_KIND_ORDER: BookKind[] = ["household", "circle", "business"];
 
 export function BookSwitcher(): JSX.Element {
-  const t = messages[useLocale()];
+  const locale = useLocale();
+  const t = messages[locale];
+  const copy = settingsMessages[locale];
   const [books, setBooks] = useState<Book[]>(() => loadBooks());
   const [activeId, setActiveId] = useState<string>(() => getActiveBookId());
   const [open, setOpen] = useState(false);
@@ -87,16 +89,16 @@ export function BookSwitcher(): JSX.Element {
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title="帳簿を切り替え"
+        title={t.switchBook}
       >
         <BookOpenText size={15} />
-        <span class="book-switcher-label">{activeBook ? displayName(activeBook) : "帳簿"}</span>
+        <span class="book-switcher-label">{activeBook ? displayName(activeBook) : t.book}</span>
         <ChevronDown size={14} class={`book-switcher-chevron${open ? " book-switcher-chevron--open" : ""}`} />
       </button>
 
       {open ? (
         <div class="book-switcher-menu">
-          <ul class="book-switcher-list" role="listbox" aria-label="帳簿一覧">
+          <ul class="book-switcher-list" role="listbox" aria-label={t.bookList}>
             {books.map((book) => (
               <li key={book.id}>
                 <button
@@ -116,20 +118,20 @@ export function BookSwitcher(): JSX.Element {
           {creating ? (
             <form class="book-switcher-form" onSubmit={submitNewBook}>
               <label class="book-switcher-field">
-                <span>帳簿名</span>
+                <span>{copy.bookName}</span>
                 <input
                   value={newName}
-                  placeholder="例: 〇〇サークル"
+                  placeholder={copy.bookNameExample}
                   onInput={(e) => setNewName(e.currentTarget.value)}
                   autoFocus
                 />
               </label>
               <label class="book-switcher-field">
-                <span>種別</span>
+                <span>{copy.bookKind}</span>
                 <select value={newKind} onChange={(e) => setNewKind(e.currentTarget.value as BookKind)}>
                   {BOOK_KIND_ORDER.map((kind) => (
                     <option key={kind} value={kind}>
-                      {settingsMessages.ja[kind]}
+                      {copy[kind]}
                     </option>
                   ))}
                 </select>
@@ -143,16 +145,16 @@ export function BookSwitcher(): JSX.Element {
                     resetNewBookForm();
                   }}
                 >
-                  <X size={13} /> キャンセル
+                  <X size={13} /> {t.cancel}
                 </button>
                 <button type="submit" class="book-switcher-btn book-switcher-btn--primary" disabled={!newName.trim()}>
-                  <Plus size={13} /> 作成
+                  <Plus size={13} /> {t.createBook}
                 </button>
               </div>
             </form>
           ) : (
             <button type="button" class="book-switcher-new" onClick={() => setCreating(true)}>
-              <Plus size={14} /> 新しい帳簿
+              <Plus size={14} /> {t.newBook}
             </button>
           )}
         </div>

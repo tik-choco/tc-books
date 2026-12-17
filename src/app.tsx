@@ -152,7 +152,7 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
           <button
             class="theme-toggle"
             onClick={toggleTheme}
-            title={theme === "light" ? "ダークテーマに切り替え" : "ライトテーマに切り替え"}
+            title={translate(locale, theme === "light" ? "switchToDarkTheme" : "switchToLightTheme")}
           >
             {theme === "light" ? <Moon size={16} /> : <Sun size={16} />}
           </button>

@@ -52,6 +52,55 @@ it("updates all main navigation labels when the display language changes", () =>
 });
 
 it.each([
+  ["ja", "帳簿を切り替え", "ダークテーマに切り替え", "ライトテーマに切り替え", "帳簿一覧", "新しい帳簿",
+    ["帳簿名", "種別"], "例: 〇〇サークル", ["家庭用", "サークル用", "会社・事業用"], ["キャンセル", "作成"]],
+  ["en", "Switch ledger", "Switch to dark theme", "Switch to light theme", "Ledgers", "New ledger",
+    ["Ledger name", "Type"], "e.g. Photography Club", ["Household", "Club", "Business"], ["Cancel", "Create"]],
+  ["zh-CN", "切换账簿", "切换到深色主题", "切换到浅色主题", "账簿列表", "新建账簿",
+    ["账簿名称", "类型"], "例如：摄影社", ["家庭", "社团", "企业"], ["取消", "创建"]],
+] as const)("localizes the header controls in %s", (locale, switchBook, dark, light, list, newBook, fields, example, kinds, formActions) => {
+  const root = document.createElement("div");
+  const previousLang = document.documentElement.lang;
+  const previousTheme = document.documentElement.dataset.theme;
+  document.body.append(root);
+
+  try {
+    localStorage.clear();
+    markOnboardingDone();
+    // Start in another language so this also covers switching while mounted.
+    setLocale(locale === "en" ? "ja" : "en");
+    act(() => render(<App />, root));
+    act(() => setLocale(locale));
+    const header = root.querySelector(".app-header")!;
+    const texts = (selector: string) => Array.from(header.querySelectorAll(selector), (el) => el.textContent?.trim());
+
+    const theme = header.querySelector<HTMLButtonElement>(".theme-toggle")!;
+    expect(theme.title).toBe(dark);
+    act(() => theme.click());
+    expect(theme.title).toBe(light);
+
+    const trigger = header.querySelector<HTMLButtonElement>(".book-switcher-trigger")!;
+    expect(trigger.title).toBe(switchBook);
+    act(() => trigger.click());
+    expect(header.querySelector('[role="listbox"]')?.getAttribute("aria-label")).toBe(list);
+    expect(texts(".book-switcher-new")).toEqual([newBook]);
+
+    act(() => header.querySelector<HTMLButtonElement>(".book-switcher-new")!.click());
+    expect(texts(".book-switcher-field > span")).toEqual(fields);
+    expect(header.querySelector<HTMLInputElement>(".book-switcher-field input")!.placeholder).toBe(example);
+    expect(texts(".book-switcher-field option")).toEqual(kinds);
+    expect(texts(".book-switcher-btn")).toEqual(formActions);
+  } finally {
+    act(() => render(null, root));
+    root.remove();
+    localStorage.clear();
+    document.documentElement.lang = previousLang;
+    if (previousTheme === undefined) delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = previousTheme;
+  }
+});
+
+it.each([
   ["ja", "TC Books へようこそ！", "閉じる", "はじめる", "戻る", "次へ", "準備完了です！", "完了"],
   ["en", "Welcome to TC Books!", "Close", "Get started", "Back", "Next", "You're ready to go!", "Done"],
   ["zh-CN", "欢迎使用 TC Books！", "关闭", "开始", "返回", "下一步", "准备就绪！", "完成"],
