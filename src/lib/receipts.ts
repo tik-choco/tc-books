@@ -8,8 +8,9 @@ import type { JournalEntry } from "../types";
 import { calendarDate, nowIso, todayYmd } from "./journalCore";
 import { buildQuickEntry, validateEntry } from "./journal";
 import {
-  finishEvent, eventPayload, nextEventBase, nextReceiptNo, receiptStates, reversalEntry, reversalId, sameTransaction,
-  type ReceiptDocument, type ReceiptEvent, type ReceiptEventBody, type ReceiptInput, type ReceiptRelation, type ReceiptState,
+  finishEvent, eventPayload, fitsReturns, includedTax, nextEventBase, nextReceiptNo, normalizeRegistrationNo, receiptStates, receivedStates, returnable,
+  reversalEntry, reversalId, sameTransaction,
+  type ReceiptDocument, type ReceiptEvent, type ReceiptEventBody, type ReceiptInput, type ReceiptRelation, type ReceiptState, type ReceivedDocument, type ReceivedState,
 } from "./receiptLog";
 import { claimPayload, receiptClaim, receiptCode, receiptCodeUrl } from "./receiptSeal";
 import { makeSeal, receiptSigner, type DidSigner } from "./receiptSigning";
@@ -23,7 +24,7 @@ export function formatReceiptNo(no: string): string {
 
 /** "¥12,345" */
 export function formatYen(amount: number): string {
-  return `¥${amount.toLocaleString("ja-JP")}`;
+  return `${amount < 0 ? "-" : ""}¥${Math.abs(amount).toLocaleString("ja-JP")}`;
 }
 
 /** 末尾が"様"ならそのまま (例 "上様")、"御中" もそのまま、それ以外は `${payerName} 様` */
@@ -47,32 +48,44 @@ export interface IssueRequest {
 /** 渡す領収書を画像にする。`url` は QR コードの中身で、署名できないときは null */
 export type RenderReceipt = (receipt: ReceiptDocument, url: string | null) => Promise<{ bytes: Uint8Array; mime: string }>;
 
-/** closed: 別の端末やタブが先に訂正・取消した / journal: 仕訳が不正 / busy: 他の書き込みと競合し続けた */
+/** closed: 別の端末やタブが先に訂正・取消した / returned: 返還済みなので先に返還を取り消す / tooMuch: 返還額が残りを超える / journal: 仕訳が不正 / busy: 他の書き込みと競合し続けた */
 export class ReceiptError extends Error {
-  readonly code: "closed" | "journal" | "busy";
+  readonly code: "closed" | "returned" | "tooMuch" | "journal" | "busy";
   constructor(code: ReceiptError["code"], message: string = code) {
     super(message);
     this.code = code;
   }
 }
 
-/** 仕訳: 借方=受取手段 / 貸方=収益科目、日付は取引日 */
+/** 仕訳: 借方=受取手段 / 貸方=収益科目、日付は取引日。返還は貸借が逆になる */
 export function buildReceiptJournalEntry(receipt: ReceiptDocument, { methodAccountId, revenueAccountId }: JournalChoice): JournalEntry {
-  return buildQuickEntry({
+  const entry = buildQuickEntry({
     kind: "income",
     date: receipt.transactionDate,
     amount: receipt.amount,
     categoryAccountId: revenueAccountId,
     methodAccountId,
-    description: `領収書発行 ${formatReceiptNo(receipt.no)} ${formatPayerName(receipt.payerName)}`,
+    description: `${receipt.returnOf ? "返還" : "領収書発行"} ${formatReceiptNo(receipt.no)} ${formatPayerName(receipt.payerName)}`,
     source: "receipt",
   });
+  return receipt.returnOf ? { ...entry, lines: entry.lines.map(line => ({ ...line, debit: line.credit, credit: line.debit })) } : entry;
 }
 
 function openReceipt(events: ReceiptEvent[], id: string): ReceiptState {
   const state = receiptStates(events).find(item => item.receipt.id === id);
   if (!state || state.status !== "active") throw new ReceiptError("closed");
   return state;
+}
+
+/** 返還した領収書を取消・訂正すると二重に打ち消すことになるので、返還の取消を先に求める。 */
+function requireNoReturns(state: ReceiptState): void {
+  if (state.returns) throw new ReceiptError("returned");
+}
+
+function checkReturn(events: ReceiptEvent[], receipt: ReceiptDocument): void {
+  const original = openReceipt(events, receipt.returnOf!.id);
+  if (original.receipt.returnOf) throw new ReceiptError("closed");
+  if (!fitsReturns(original.receipt, [...original.returns ?? [], receipt])) throw new ReceiptError("tooMuch");
 }
 
 function reversalOf(state: ReceiptState, events: ReceiptEvent[], journal: Map<string, JournalEntry>, date?: string): JournalEntry | undefined {
@@ -136,6 +149,11 @@ export function issueReceipt(bookId: string, { input, journal: choice, replaces 
       ...input, id, no: nextReceiptNo(events, log),
       ...(previous ? { relation: { type: replaces.type, id: previous.receipt.id, no: previous.receipt.no, reason: replaces.reason.trim() } } : {}),
     };
+    if (previous && replaces.type === "correct") {
+      if (previous.receipt.returnOf || receipt.returnOf) throw new ReceiptError("closed");
+      requireNoReturns(previous);
+    }
+    if (receipt.returnOf && !previous) checkReturn(events, receipt);
     const journal = new Map(loadEntries(bookId).map(entry => [entry.id, entry]));
     // 再交付は紙やファイルを渡し直すだけなので、仕訳は元のものを引き継ぐ。
     const carried = previous && replaces.type === "reissue" ? { entry: previous.entryId ? journal.get(previous.entryId) ?? snapshotOf(previous) : undefined, reversal: undefined } : null;
@@ -167,6 +185,7 @@ export function voidReceipt(bookId: string, { receiptId, reason, date = todayYmd
   calendarDate(date);
   return append(bookId, async (events, log, signer) => {
     const state = openReceipt(events, receiptId);
+    requireNoReturns(state);
     const reversal = reversalOf(state, events, new Map(loadEntries(bookId).map(entry => [entry.id, entry])), date);
     const event = await sign({ ...nextEventBase(events, log, nowIso()), type: "void", receiptId, reason: reason.trim(), ...(reversal ? { reversal } : {}) } as const, signer);
     return { event, entries: present([reversal]) };
@@ -177,4 +196,68 @@ export function voidReceipt(bookId: string, { receiptId, reason, date = todayYmd
 export function reissueInput(receipt: ReceiptDocument): ReceiptInput {
   const { id: _id, no: _no, relation: _relation, ...input } = receipt;
   return { ...input, issueDate: todayYmd() };
+}
+
+/** 返還 (返品・値引き) の書類の初期値。まだ返還していない分を全額返す内容にする。 */
+export function returnInput(state: ReceiptState): ReceiptInput {
+  const { receipt } = state;
+  const { id: _id, no: _no, relation: _relation, items: _items, ...input } = receipt;
+  const left = returnable(receipt, state.returns ?? []);
+  const taxLines = left.taxLines.filter(line => line.amount > 0).map(line => ({ ...line, tax: includedTax(line.amount, line.rate) }));
+  return {
+    ...input, amount: left.amount, issueDate: todayYmd(), transactionDate: todayYmd(),
+    returnOf: { id: receipt.id, no: receipt.no, transactionDate: receipt.transactionDate },
+    ...(taxLines.length ? { taxLines } : {}),
+  };
+}
+
+// --- 受け取った証憑 ---------------------------------------------------------
+
+export type ReceivedInput = Omit<ReceivedDocument, "id" | "relation">;
+export type ReceivedInputError = "file" | "partner" | "receivedAmount" | "transactionDate" | "registrationNo";
+
+export function receivedInputErrors(input: ReceivedInput): ReceivedInputError[] {
+  const errors: ReceivedInputError[] = [];
+  if (!input.partner.trim()) errors.push("partner");
+  if (!Number.isSafeInteger(input.amount) || input.amount < 0) errors.push("receivedAmount");
+  try { calendarDate(input.transactionDate); } catch { errors.push("transactionDate"); }
+  if (input.registrationNo !== undefined && normalizeRegistrationNo(input.registrationNo) !== input.registrationNo) errors.push("registrationNo");
+  return errors;
+}
+
+function openReceived(events: ReceiptEvent[], id: string): ReceivedState {
+  const state = receivedStates(events).find(item => item.document.id === id);
+  if (!state || state.status !== "active") throw new ReceiptError("closed");
+  return state;
+}
+
+/** 受け取った書類を、届いたままのファイルと一緒に記録する。ファイルを保存できなければ記録しない。 */
+export async function receiveDocument(bookId: string, input: ReceivedInput, file: { name: string; mime: string; bytes: Uint8Array }) {
+  const imagePart = await partId(file.bytes);
+  await writePart(imagePart, file.bytes);
+  const original = {
+    imagePart, imageSize: file.bytes.byteLength, name: file.name.slice(0, 200),
+    imageMime: /^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/.test(file.mime) ? file.mime : "application/octet-stream",
+  };
+  const document: ReceivedDocument = { ...input, id: crypto.randomUUID() };
+  return append(bookId, async (events, log, signer) => ({
+    event: await sign({ ...nextEventBase(events, log, nowIso()), type: "receive", document, original } as const, signer), entries: [],
+  }));
+}
+
+/** 日付や金額などの記録を直す。直す前の記録も残り、ファイルは変わらない。 */
+export function correctReceived(bookId: string, id: string, input: ReceivedInput, reason: string) {
+  const document: ReceivedDocument = { ...input, id: crypto.randomUUID(), relation: { id, reason: reason.trim() } };
+  return append(bookId, async (events, log, signer) => {
+    const { original } = openReceived(events, id);
+    return { event: await sign({ ...nextEventBase(events, log, nowIso()), type: "receive", document, original } as const, signer), entries: [] };
+  });
+}
+
+/** 誤って登録した書類を無効にする。記録とファイルは残る。 */
+export function voidReceived(bookId: string, id: string, reason: string) {
+  return append(bookId, async (events, log, signer) => {
+    openReceived(events, id);
+    return { event: await sign({ ...nextEventBase(events, log, nowIso()), type: "void", receiptId: id, reason: reason.trim() } as const, signer), entries: [] };
+  });
 }

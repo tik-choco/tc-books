@@ -1,24 +1,26 @@
-// 領収書発行ビュー: 発行履歴の一覧・検索・一括出力と、履歴の検証結果。
+// 領収書ビュー: 発行した領収書と受け取った書類の一覧・検索・一括出力と、履歴の検証結果。
 // 記録は store.ts の領収書ログ (receiptLog.ts) を読み、subscribeBooks で他タブや同期の変更を反映する。
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { Eye, Plus, ReceiptJapaneseYen, ShieldCheck } from "lucide-preact";
 import { ReceiptDetail, statusLabel } from "../components/ReceiptDetail";
 import { ReceiptIssueForm } from "../components/ReceiptIssueForm";
+import { ReceivedDetail, ReceivedForm, ReceivedTable } from "../components/ReceivedDocuments";
 import { ReceiptVerify } from "../components/ReceiptVerify";
 import { LEDGER_MESSAGES } from "../lib/ledgerMessages";
 import { useLocale } from "../lib/locale";
 import { messages } from "../lib/messages";
 import { downloadBlob } from "../lib/receiptImage";
 import { exportReceipts } from "../lib/receiptExport";
-import { filterReceipts, journalProblems, receiptStates, verifyReceiptLog, type LogReport, type ReceiptStatus } from "../lib/receiptLog";
+import { filterReceipts, filterReceived, journalProblems, receiptStates, receivedStates, verifyReceiptLog, type LogReport, type ReceiptStatus } from "../lib/receiptLog";
 import { fill, RECEIPT_MESSAGES } from "../lib/receiptMessages";
 import { formatPayerName, formatReceiptNo, formatYen } from "../lib/receipts";
 import { checkSeal } from "../lib/receiptSeal";
 import { getActiveBook, getActiveBookId, loadEntries, loadReceiptEvents, receiptLogEvidence, restoreReceiptEntries, subscribeBooks } from "../lib/store";
 import "../styles/receipts.css";
 
-type ModalState = { kind: "form"; correcting?: string } | { kind: "detail"; id: string } | { kind: "verify" } | null;
+type ModalState = { kind: "form"; correcting?: string; returning?: string } | { kind: "detail"; id: string } | { kind: "verify" }
+  | { kind: "receivedForm"; correcting?: string } | { kind: "received"; id: string } | null;
 
 /** この画面を開き直しても、確認済みの署名を調べ直さない */
 const checkedSignatures = new Set<string>();
@@ -40,6 +42,7 @@ export function ReceiptsView({ verifyCode, onVerifyClosed }: { verifyCode?: stri
   const t = messages[locale];
   const rt = RECEIPT_MESSAGES[locale];
   const [data, setData] = useState(load);
+  const [tab, setTab] = useState<"issued" | "received">("issued");
   const [modal, setModal] = useState<ModalState>(null);
   const [filter, setFilter] = useState(EMPTY_FILTER);
   const [check, setCheck] = useState<LogReport | null>(null);
@@ -53,9 +56,16 @@ export function ReceiptsView({ verifyCode, onVerifyClosed }: { verifyCode?: stri
   const states = useMemo(() => receiptStates(events), [eventKey]);
   const problems = useMemo(() => journalProblems(events, entries), [eventKey, entries]);
   const amountOf = (text: string) => text.trim() === "" || !Number.isFinite(Number(text)) ? undefined : Number(text);
-  const shown = useMemo(() => filterReceipts(states, {
+  const received = useMemo(() => receivedStates(events), [eventKey]);
+  const criteria = useMemo(() => ({
     from: filter.from, to: filter.to, min: amountOf(filter.min), max: amountOf(filter.max), payer: filter.payer, status: (filter.status || undefined) as ReceiptStatus | undefined,
-  }), [states, filter]);
+  }), [filter]);
+  const shown = useMemo(() => filterReceipts(states, criteria), [states, criteria]);
+  const shownReceived = useMemo(() => filterReceived(received, criteria), [received, criteria]);
+  const isReceived = tab === "received";
+  const count = isReceived ? shownReceived.length : shown.length;
+  const total = isReceived ? shownReceived.reduce((sum, state) => sum + (state.status === "active" ? state.document.amount : 0), 0)
+    : shown.reduce((sum, state) => sum + (state.status !== "active" ? 0 : state.receipt.returnOf ? -state.receipt.amount : state.receipt.amount), 0);
 
   useEffect(() => {
     let stale = false;
@@ -69,6 +79,10 @@ export function ReceiptsView({ verifyCode, onVerifyClosed }: { verifyCode?: stri
   const find = (id: string | undefined) => states.find(state => state.receipt.id === id);
   const detail = modal?.kind === "detail" ? find(modal.id) : undefined;
   const correcting = modal?.kind === "form" ? find(modal.correcting) : undefined;
+  const returning = modal?.kind === "form" ? find(modal.returning) : undefined;
+  const findReceived = (id: string | undefined) => received.find(state => state.document.id === id);
+  const receivedDetail = modal?.kind === "received" ? findReceived(modal.id) : undefined;
+  const correctingReceived = modal?.kind === "receivedForm" ? findReceived(modal.correcting) : undefined;
   const restorable = problems.flatMap(problem => problem.restore ? [problem.restore] : []);
 
   // 敬称は日本語表示のときだけ付ける（発行する領収書には常に付く）。
@@ -83,7 +97,7 @@ export function ReceiptsView({ verifyCode, onVerifyClosed }: { verifyCode?: stri
     setExporting(true);
     setExportNote("");
     try {
-      const { bytes, missing } = await exportReceipts(getActiveBook(), shown, await report(bookId));
+      const { bytes, missing } = await exportReceipts(getActiveBook(), isReceived ? [] : shown, isReceived ? shownReceived : [], await report(bookId));
       downloadBlob(new Blob([bytes], { type: "application/zip" }), `tc-books-receipts-${new Date().toISOString().slice(0, 10)}.zip`);
       if (missing.length) setExportNote(fill(rt.exportMissing, { numbers: missing.join(", ") }));
     } catch (error) {
@@ -92,6 +106,12 @@ export function ReceiptsView({ verifyCode, onVerifyClosed }: { verifyCode?: stri
     } finally {
       setExporting(false);
     }
+  }
+
+  function chooseTab(next: "issued" | "received") {
+    setTab(next);
+    setFilter(EMPTY_FILTER);
+    setExportNote("");
   }
 
   function closeVerify() {
@@ -104,17 +124,22 @@ export function ReceiptsView({ verifyCode, onVerifyClosed }: { verifyCode?: stri
       <div class="rv-inner">
         <div class="rv-toolbar">
           <div class="rv-heading">
-            <span class="rv-title" role="heading" aria-level={1}>{t.receiptIssuing}</span>
-            <span class="rv-subtitle">{t.receiptSubtitle}</span>
+            <span class="rv-title" role="heading" aria-level={1}>{isReceived ? rt.tabReceived : t.receiptIssuing}</span>
+            <span class="rv-subtitle">{isReceived ? rt.receivedSubtitle : t.receiptSubtitle}</span>
           </div>
           <div class="rv-actions">
             <button type="button" class="rv-btn rv-btn-ghost" onClick={() => setModal({ kind: "verify" })}>
               <ShieldCheck size={15} /> {rt.verifyOpen}
             </button>
-            <button type="button" class="rv-btn rv-btn-primary" onClick={() => setModal({ kind: "form" })}>
-              <Plus size={15} /> {t.receiptNew}
+            <button type="button" class="rv-btn rv-btn-primary" onClick={() => setModal({ kind: isReceived ? "receivedForm" : "form" })}>
+              <Plus size={15} /> {isReceived ? rt.receivedNew : t.receiptNew}
             </button>
           </div>
+        </div>
+        <div class="rv-tabs" role="tablist">
+          {(["issued", "received"] as const).map(id => (
+            <button key={id} type="button" role="tab" aria-selected={tab === id} class="rv-tab" onClick={() => chooseTab(id)}>{id === "issued" ? rt.tabIssued : rt.tabReceived}</button>
+          ))}
         </div>
 
         {check && check.problems.length > 0 && <div class="rv-notice" role="alert">
@@ -129,11 +154,11 @@ export function ReceiptsView({ verifyCode, onVerifyClosed }: { verifyCode?: stri
           {restorable.length > 0 && <button type="button" class="rv-inline-btn" onClick={() => restoreReceiptEntries(restorable, bookId)}>{rt.restore}</button>}
         </div>}
 
-        {states.length === 0 ? (
+        {(isReceived ? received : states).length === 0 ? (
           <div class="rv-empty">
             <ReceiptJapaneseYen size={28} />
-            <p class="rv-empty-title">{t.receiptEmptyTitle}</p>
-            <p class="rv-empty-sub">{t.receiptEmptyHint}</p>
+            <p class="rv-empty-title">{isReceived ? rt.receivedEmpty : t.receiptEmptyTitle}</p>
+            <p class="rv-empty-sub">{isReceived ? rt.receivedEmptyHint : t.receiptEmptyHint}</p>
           </div>
         ) : <>
           <details class="rv-details">
@@ -143,19 +168,21 @@ export function ReceiptsView({ verifyCode, onVerifyClosed }: { verifyCode?: stri
               <label class="rv-field"><span>{rt.to}</span><input type="date" value={filter.to} onInput={setField("to")} /></label>
               <label class="rv-field"><span>{rt.min}</span><input type="number" min={0} value={filter.min} onInput={setField("min")} /></label>
               <label class="rv-field"><span>{rt.max}</span><input type="number" min={0} value={filter.max} onInput={setField("max")} /></label>
-              <label class="rv-field"><span>{rt.payer}</span><input value={filter.payer} onInput={setField("payer")} /></label>
+              <label class="rv-field"><span>{isReceived ? rt.partnerSearch : rt.payer}</span><input value={filter.payer} onInput={setField("payer")} /></label>
               <label class="rv-field"><span>{rt.status}</span>
                 <select value={filter.status} onChange={setField("status")}>
                   <option value="">{rt.all}</option>
-                  {(["active", "corrected", "reissued", "void"] as const).map(status => <option key={status} value={status}>{statusLabel(status, rt)}</option>)}
+                  {(["active", "corrected", "reissued", "void"] as const).filter(status => !isReceived || status !== "reissued").map(status => <option key={status} value={status}>{statusLabel(status, rt)}</option>)}
                 </select>
               </label>
-              <button type="button" class="rv-btn rv-btn-ghost" disabled={exporting || !shown.length} onClick={handleExport}>{exporting ? rt.exporting : rt.exportZip}</button>
+              <button type="button" class="rv-btn rv-btn-ghost" disabled={exporting || !count} onClick={handleExport}>{exporting ? rt.exporting : rt.exportZip}</button>
             </div>
             {exportNote && <p role="alert">{exportNote}</p>}
           </details>
-          <p class="rv-help">{fill(rt.total, { count: shown.length, amount: formatYen(shown.reduce((sum, state) => sum + (state.status === "active" ? state.receipt.amount : 0), 0)) })}</p>
-          {shown.length === 0 ? <div class="rv-empty"><p class="rv-empty-title">{rt.noMatch}</p></div> : (
+          <p class="rv-help">{fill(rt.total, { count, amount: formatYen(total) })}</p>
+          {count === 0 ? <div class="rv-empty"><p class="rv-empty-title">{rt.noMatch}</p></div> : isReceived ? (
+            <ReceivedTable states={shownReceived} onOpen={id => setModal({ kind: "received", id })} />
+          ) : (
             <div class="rv-table-wrap">
               <table class="rv-table">
                 <thead>
@@ -172,10 +199,10 @@ export function ReceiptsView({ verifyCode, onVerifyClosed }: { verifyCode?: stri
                         <td class="rv-no">{formatReceiptNo(receipt.no)}{state.numberConflict && <span class="rv-number-conflict"><strong>{LEDGER_MESSAGES[locale].receiptConflict}</strong></span>}</td>
                         <td class="rv-date">{receipt.transactionDate}</td>
                         <td>{payerLabel(receipt.payerName)}</td>
-                        <td class="num">{formatYen(receipt.amount)}</td>
+                        <td class="num">{formatYen(receipt.returnOf ? -receipt.amount : receipt.amount)}</td>
                         <td class="rv-note-cell">{receipt.note}</td>
                         <td><span class={`rv-badge${state.entryId ? "" : " rv-badge--none"}`}>{state.entryId ? t.receiptJournalRecorded : "—"}</span></td>
-                        <td>{statusLabel(status, rt)}{state.conflict && " ⚠"}</td>
+                        <td>{receipt.returnOf ? `${rt.returnTag} · ` : ""}{statusLabel(status, rt)}{state.returns && ` (${rt.returnedList} ${formatYen(state.returns.reduce((sum, item) => sum + item.amount, 0))})`}{(state.conflict || state.returnConflict) && " ⚠"}</td>
                         <td>
                           <button type="button" class="rv-icon-btn" onClick={() => setModal({ kind: "detail", id: receipt.id })} title={rt.open} aria-label={`${rt.open} ${formatReceiptNo(receipt.no)}`}>
                             <Eye size={15} />
@@ -197,14 +224,24 @@ export function ReceiptsView({ verifyCode, onVerifyClosed }: { verifyCode?: stri
         </>}
       </div>
 
-      {modal?.kind === "form" && (!modal.correcting || correcting) && <ReceiptIssueForm
-        correcting={correcting} last={states.find(state => state.event.type === "issue")}
+      {modal?.kind === "form" && (!modal.correcting || correcting) && (!modal.returning || returning) && <ReceiptIssueForm
+        correcting={correcting} returning={returning} last={states.find(state => state.event.type === "issue" && !state.receipt.returnOf)}
         onClose={() => setModal(null)} onIssued={id => { setData(load()); setModal({ kind: "detail", id }); }}
       />}
       {detail && <ReceiptDetail
         key={detail.receipt.id} state={detail} replacementNo={find(detail.replacedBy)?.receipt.no}
         onClose={() => setModal(null)} onOpen={id => { setData(load()); setModal({ kind: "detail", id }); }}
         onCorrect={() => setModal({ kind: "form", correcting: detail.receipt.id })}
+        onReturn={() => setModal({ kind: "form", returning: detail.receipt.id })}
+      />}
+      {modal?.kind === "receivedForm" && (!modal.correcting || correctingReceived) && <ReceivedForm
+        states={received} entries={entries} correcting={correctingReceived}
+        onClose={() => setModal(null)} onSaved={id => { setData(load()); setModal({ kind: "received", id }); }}
+      />}
+      {receivedDetail && <ReceivedDetail
+        key={receivedDetail.document.id} state={receivedDetail} entry={entries.find(entry => entry.id === receivedDetail.document.entryId)}
+        onClose={() => setModal(null)} onOpen={id => setModal({ kind: "received", id })}
+        onCorrect={() => setModal({ kind: "receivedForm", correcting: receivedDetail.document.id })}
       />}
       {(modal?.kind === "verify" || verifyCode !== undefined && !modal) && <ReceiptVerify code={verifyCode ?? ""} onClose={closeVerify} />}
     </div>

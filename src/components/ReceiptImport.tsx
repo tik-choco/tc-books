@@ -26,14 +26,17 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { Check, CircleAlert, ImagePlus, LoaderCircle, RefreshCw, ScanLine, Trash2, X } from "lucide-preact";
 import type { ImageInput } from "../lib/image";
-import { compressImageDataUrl, readImageFile } from "../lib/image";
+import { compressImageDataUrl, dataUrlToBytes, readImageFile } from "../lib/image";
 import { canScanReceipt, scanReceipt } from "../lib/ocr";
 import type { ReceiptDraft, ReceiptDraftForm, ReceiptScan } from "../types";
 import { accountDisplayName, paymentMethods, quickExpenseCategories } from "../lib/accounts";
 import { buildQuickEntry, todayYmd, validateEntry } from "../lib/journal";
-import { deleteReceiptDraft, loadReceiptDrafts, subscribeBooks, upsertEntry, upsertReceiptDraft } from "../lib/store";
+import { deleteReceiptDraft, getActiveBookId, loadReceiptDrafts, subscribeBooks, upsertEntry, upsertReceiptDraft } from "../lib/store";
 import { useLocale } from "../lib/locale";
 import { messages } from "../lib/messages";
+import type { ReceivedSource } from "../lib/receiptLog";
+import { RECEIPT_MESSAGES } from "../lib/receiptMessages";
+import { receiveDocument } from "../lib/receipts";
 import type { JournalEntry } from "../types";
 import "../styles/ocr.css";
 
@@ -96,6 +99,8 @@ export function ReceiptImportButton(props: {
   const [isDragOver, setIsDragOver] = useState(false);
   const [draftId, setDraftId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<ReceiptDraft[]>([]);
+  /** 元の画像を「受け取った書類」に残すときの受け取り方 */
+  const [evidence, setEvidence] = useState<ReceivedSource | "">("");
   const [isImageZoomed, setIsImageZoomed] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   // オーバーレイでの mousedown がオーバーレイ自身から始まったかどうか
@@ -172,6 +177,7 @@ export function ReceiptImportButton(props: {
     setForm(null);
     setIsDragOver(false);
     setIsImageZoomed(false);
+    setEvidence("");
     setDraftId(null);
     draftRef.current = null;
     void refreshDrafts();
@@ -354,6 +360,12 @@ export function ReceiptImportButton(props: {
     setValidationErrors([]);
     upsertEntry(entry);
     props.onCreated?.(entry);
+    if (evidence && image?.size) {
+      const bookId = getActiveBookId();
+      const input = { kind: "receipt" as const, source: evidence, partner: entry.description, amount, transactionDate: entry.date, note: "", entryId: entry.id };
+      void Promise.resolve().then(() => receiveDocument(bookId, input, { name: image.name, ...dataUrlToBytes(image.dataUrl) }))
+        .catch(error => { console.warn("tc-books: failed to keep the picture", error); setScanError(RECEIPT_MESSAGES[locale].evidenceFailed); });
+    }
 
     clearSaveTimer();
     pendingSaveRef.current = null;
@@ -569,6 +581,16 @@ export function ReceiptImportButton(props: {
                     onInput={(event) => updateForm({ memo: event.currentTarget.value })}
                   />
                 </label>
+
+                {/* 下書きの画像は圧縮してあり、元のファイルではないので、証憑にはしない */}
+                {image.size > 0 && <label class="ocr-field">
+                  <span>{RECEIPT_MESSAGES[locale].evidence}</span>
+                  <select value={evidence} onChange={(event) => setEvidence(event.currentTarget.value as ReceivedSource | "")}>
+                    <option value="">{RECEIPT_MESSAGES[locale].evidenceNo}</option>
+                    <option value="paper">{RECEIPT_MESSAGES[locale].sourcePaper}</option>
+                    <option value="electronic">{RECEIPT_MESSAGES[locale].sourceElectronic}</option>
+                  </select>
+                </label>}
 
                 {validationErrors.length > 0 && (
                   <div class="ocr-error">

@@ -38,4 +38,6 @@ docs/*
 !docs/ledger-sharing.zh-CN.md
 !docs/cli.md
 !docs/cli.ja.md
+!docs/receipts-design.ja.md
+!docs/receipts-compliance.ja.md
 CLAUDE.md

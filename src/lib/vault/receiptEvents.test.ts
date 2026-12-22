@@ -1,8 +1,8 @@
 import { MemoryProvider } from "@tik-choco/mistvault/testing";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { putLegacyReceipt } from "../../testing/legacyReceipts";
-import { legacyReceipt, receiptInput, renderDummyReceipt, restoreStorage, saveStorage } from "../../testing/receiptFixtures";
-import { issueReceipt } from "../receipts";
+import { legacyReceipt, receiptInput, receivedInput, dummyReceivedFile, renderDummyReceipt, restoreStorage, saveStorage } from "../../testing/receiptFixtures";
+import { issueReceipt, receiveDocument } from "../receipts";
 import { receiptStates, verifyReceiptLog } from "../receiptLog";
 import {
   createBook, deleteBook, joinBookByRoomId, loadBooks, loadReceiptEvents, receiptLogEvidence, setActiveBook,
@@ -106,4 +106,36 @@ it("keeps an issued-receipt book when importing a later legacy book deletion", a
 
   expect(loadBooks()).toContainEqual(book);
   expect(loadReceiptEvents(book.id)).toEqual([receipt]);
+});
+
+it("restores a received document and its original from a Vault checkpoint", async () => {
+  const provider = new MemoryProvider();
+  const book = createBook("Dummy evidence ledger", "circle");
+  const event = await receiveDocument(book.id, receivedInput(), dummyReceivedFile);
+  const config = { mode: "custom", room: "dummy-evidence-vault" } as const;
+  const writer = createLedgerVaults({ nodeId: "dummy-evidence-writer", transportFor: () => provider });
+  const stopWriter = writer.start();
+  try {
+    const scope = writer.manager.get(book.roomId)!;
+    scope.configure(config.mode, config.room);
+    await scope.saveNow();
+    expect(scope.getView()).toMatchObject({ status: "saved", parts: { stored: 1, omitted: 0 } });
+  } finally {
+    stopWriter();
+  }
+
+  localStorage.clear();
+  blobs.clear();
+  const receiver = createLedgerVaults({ nodeId: "dummy-evidence-reader", transportFor: () => provider });
+  const stopReceiver = receiver.start();
+  try {
+    const joined = receiver.join(book.roomId, book.name, config)!;
+    expect(joined.id).not.toBe(book.id);
+    expect(await readPart(event.original.imagePart)).toBeNull();
+    await receiver.manager.get(book.roomId)!.restoreNow();
+    expect(loadReceiptEvents(joined.id)).toEqual([event]);
+    expect(await readPart(event.original.imagePart)).toEqual(dummyReceivedFile.bytes);
+  } finally {
+    stopReceiver();
+  }
 });

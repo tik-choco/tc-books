@@ -2,7 +2,19 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, expect, it, vi } from "vitest";
 import type { VaultController, VaultView } from "@tik-choco/mistvault";
+import { dummyReceivedFile, receivedInput } from "../testing/receiptFixtures";
+import { exportReceipts, unzip } from "../lib/receiptExport";
+import { receivedStates, verifyReceiptLog } from "../lib/receiptLog";
+import { receiveDocument } from "../lib/receipts";
+import { createBook, getActiveBook, loadBooks, loadReceiptEvents } from "../lib/store";
+import { readPart } from "../lib/vault/parts";
 import { SettingsView } from "./SettingsView";
+
+const blobs = await vi.hoisted(async () => (await import("../testing/receiptBlobs")).receiptBlobs());
+const downloadBlob = vi.hoisted(() => vi.fn<(blob: Blob, name: string) => void>());
+vi.mock("../lib/mistClient", async importOriginal => ({ ...await importOriginal<typeof import("../lib/mistClient")>(), ...blobs }));
+vi.mock("../lib/receiptSigning", () => ({ receiptSigner: async () => null }));
+vi.mock("../lib/receiptImage", async importOriginal => ({ ...await importOriginal<typeof import("../lib/receiptImage")>(), downloadBlob }));
 
 const view: VaultView = {
   mode: "off", appEnabled: true, room: "", autoRoom: "", hasCode: false,
@@ -17,7 +29,14 @@ const controller: VaultController = {
 };
 const root = document.createElement("div");
 document.body.append(root);
-afterEach(() => { act(() => render(null, root)); localStorage.clear(); vi.clearAllMocks(); });
+afterEach(() => {
+  act(() => render(null, root));
+  localStorage.clear();
+  blobs.clear();
+  vi.clearAllMocks();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 it("offers a device code for confirmation before importing it", () => {
   const code = "tcv1-aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -104,5 +123,63 @@ it("offers JSON export and import in the backup tab", () => {
   const labels = [...root.querySelectorAll("button")].map((button) => button.textContent?.trim());
   expect(labels).toContain("Export JSON");
   expect(labels).toContain("Import JSON");
-  expect(root.querySelector<HTMLInputElement>("input[type=file]")?.accept).toBe("application/json,.json");
+  expect(root.querySelector<HTMLInputElement>("input[type=file]")?.accept).toBe("application/json,.json,application/zip,.zip");
+});
+
+function showBackupTab() {
+  localStorage.setItem("tc-books:settings-tab", "backup");
+  localStorage.setItem("tc-books:locale", "en");
+  act(() => render(<SettingsView vault={controller} pendingVaultCode={null} onVaultLinkHandled={() => {}} />, root));
+}
+
+function backupButton(text: string) {
+  const button = [...root.querySelectorAll("button")].find(button => button.textContent?.trim() === text);
+  expect(button, text).toBeDefined();
+  return button!;
+}
+
+it("downloads a ZIP with the active ledger and its stored received file from Settings", async () => {
+  const book = getActiveBook();
+  const event = await receiveDocument(book.id, receivedInput(), dummyReceivedFile);
+  showBackupTab();
+  await act(async () => backupButton("Save this ledger with its documents (ZIP)").click());
+  await vi.waitFor(() => expect(downloadBlob).toHaveBeenCalledOnce());
+  const [blob, name] = downloadBlob.mock.calls[0];
+  expect(blob.type).toBe("application/zip");
+  expect(name).toMatch(/^tc-books-\d{4}-\d{2}-\d{2}\.zip$/);
+  const files = unzip(new Uint8Array(await blob.arrayBuffer()));
+  const backup = await files.find(file => file.name === "tc-books-backup.json")!.read();
+  expect(JSON.parse(new TextDecoder().decode(backup)).books).toMatchObject([{ book: { id: book.id }, receiptEvents: [event] }]);
+  expect(await files.find(file => file.name.startsWith("received/"))!.read()).toEqual(dummyReceivedFile.bytes);
+});
+
+it("restores a selected ZIP with its original and reports the count in Settings", async () => {
+  const book = createBook("Dummy settings archive", "circle");
+  const event = await receiveDocument(book.id, receivedInput(), dummyReceivedFile);
+  const states = receivedStates([event]);
+  const { bytes } = await exportReceipts(book, [], states, await verifyReceiptLog([event]));
+  localStorage.clear();
+  blobs.clear();
+
+  showBackupTab();
+  const confirm = vi.fn(() => true);
+  vi.stubGlobal("confirm", confirm);
+  const picker = root.querySelector<HTMLInputElement>("[data-testid=import-json-input]")!;
+  const pick = vi.spyOn(picker, "click").mockImplementation(() => {});
+  act(() => backupButton("Import JSON").click());
+  expect(pick).toHaveBeenCalledOnce();
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], "dummy-backup.zip", { type: "application/zip" }));
+  await act(async () => {
+    picker.files = transfer.files;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await vi.waitFor(() => {
+    const status = [...root.querySelectorAll("#settings-panel-backup [role=status]")].map(item => item.textContent);
+    expect(status).toContainEqual(expect.stringContaining("Original files restored: 1"));
+  });
+  expect(confirm).toHaveBeenCalledOnce();
+  const restored = loadBooks().find(item => item.name === book.name)!;
+  expect(loadReceiptEvents(restored.id)).toEqual([event]);
+  expect(await readPart(event.original.imagePart)).toEqual(dummyReceivedFile.bytes);
 });

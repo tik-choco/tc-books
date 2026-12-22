@@ -25,6 +25,21 @@ export interface ReceiptTaxLine {
   label?: string;
 }
 
+export interface ReceiptItem {
+  name: string;
+  quantity?: string;
+  rate: number;
+  /** Tax included. Negative for a discount. */
+  amount: number;
+}
+
+/** The receipt that a refund (適格返還請求書) belongs to. */
+export interface ReturnedReceipt {
+  id: string;
+  no: string;
+  transactionDate: string;
+}
+
 export interface ReceiptRelation {
   type: "correct" | "reissue";
   id: string;
@@ -49,6 +64,9 @@ export interface ReceiptDocument {
   business?: boolean;
   registrationNo?: string;
   taxLines?: ReceiptTaxLine[];
+  items?: ReceiptItem[];
+  /** Set when this is a refund instead of a receipt. `transactionDate` is then the date of the refund. */
+  returnOf?: ReturnedReceipt;
   relation?: ReceiptRelation;
 }
 
@@ -104,7 +122,34 @@ export interface ImportEvent extends EventBase {
   legacy: IssuedReceipt;
 }
 
-export type ReceiptEvent = IssueEvent | VoidEvent | ImportEvent;
+export type ReceivedKind = "receipt" | "invoice" | "estimate" | "contract" | "other";
+export const RECEIVED_KINDS: ReceivedKind[] = ["receipt", "invoice", "estimate", "contract", "other"];
+/** electronic: received as data, such as a PDF by mail. paper: a picture of a paper document. */
+export type ReceivedSource = "electronic" | "paper";
+
+/** What is recorded about a document that someone else issued. */
+export interface ReceivedDocument {
+  id: string;
+  kind: ReceivedKind;
+  source: ReceivedSource;
+  partner: string;
+  amount: number;
+  transactionDate: string;
+  note: string;
+  registrationNo?: string;
+  /** The journal entry it is evidence for. */
+  entryId?: string;
+  relation?: { id: string; reason: string };
+}
+
+/** A received document with its file as it arrived. A correction is another event with the same file. */
+export interface ReceiveEvent extends EventBase {
+  type: "receive";
+  document: ReceivedDocument;
+  original: ReceiptOriginal & { name: string };
+}
+
+export type ReceiptEvent = IssueEvent | VoidEvent | ImportEvent | ReceiveEvent;
 type WithoutId<T> = T extends ReceiptEvent ? Omit<T, "id"> : never;
 export type ReceiptEventBody = WithoutId<ReceiptEvent>;
 export type ReceiptHeads = Record<string, [seq: number, id: string]>;
@@ -208,8 +253,24 @@ function isDocument(value: unknown): boolean {
     optional(value.business, item => typeof item === "boolean") &&
     optional(value.taxLines, lines => Array.isArray(lines) && lines.every(line => isObject(line) &&
       whole(line.rate) && whole(line.amount) && whole(line.tax) && optional(line.label, text))) &&
+    optional(value.items, items => Array.isArray(items) && items.every(item => isObject(item) && text(item.name) &&
+      optional(item.quantity, text) && whole(item.rate) && Number.isSafeInteger(item.amount))) &&
+    optional(value.returnOf, item => isObject(item) && text(item.id) && text(item.no) && text(item.transactionDate) && DATE.test(item.transactionDate)) &&
     optional(value.relation, item => isObject(item) && (item.type === "correct" || item.type === "reissue") &&
       ["id", "no", "reason"].every(key => text(item[key])));
+}
+
+function isReceived(value: unknown): boolean {
+  return isObject(value) && ["id", "kind", "partner", "note"].every(key => text(value[key])) && !!value.id && // A later version may add kinds.
+   
+    (value.source === "electronic" || value.source === "paper") && whole(value.amount) &&
+    text(value.transactionDate) && DATE.test(value.transactionDate) && optional(value.registrationNo, text) && optional(value.entryId, text) &&
+    optional(value.relation, item => isObject(item) && text(item.id) && text(item.reason));
+}
+
+function isOriginal(value: unknown): boolean {
+  return isObject(value) && text(value.imagePart) && /^f:[a-f0-9]{64}$/.test(value.imagePart) &&
+    text(value.imageMime) && /^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/.test(value.imageMime) && whole(value.imageSize);
 }
 
 function isLegacy(value: unknown): boolean {
@@ -229,8 +290,8 @@ function wellFormed(value: Json): boolean {
     case "void": return value.seq > 0 && text(value.receiptId) && text(value.reason) && optional(value.reversal, isEntry);
     case "issue": return value.seq > 0 && isDocument(value.receipt) && optional(value.proof, isSeal) &&
       optional(value.entry, isEntry) && optional(value.reversal, isEntry) &&
-      optional(value.original, item => isObject(item) && text(item.imagePart) && /^f:[a-f0-9]{64}$/.test(item.imagePart) &&
-        text(item.imageMime) && /^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/.test(item.imageMime) && whole(item.imageSize));
+      optional(value.original, isOriginal);
+    case "receive": return value.seq > 0 && isReceived(value.document) && isOriginal(value.original) && text((value.original as Json).name);
     default: return false;
   }
 }
@@ -310,6 +371,10 @@ export interface ReceiptState {
   numberConflict?: "original" | "later";
   /** Devices closed this receipt in different ways while offline. Someone has to decide which one stands. */
   conflict?: boolean;
+  /** Refunds of this receipt that stand, also those made before it was reissued. */
+  returns?: ReceiptDocument[];
+  /** Devices closed the receipt and refunded it, or refunded too much, while offline. */
+  returnConflict?: boolean;
 }
 
 function legacyDocument(legacy: IssuedReceipt): ReceiptDocument {
@@ -324,7 +389,7 @@ export function receiptStates(events: ReceiptEvent[]): ReceiptState[] {
   const states = new Map<string, ReceiptState>();
   const sorted = [...events].sort(compareEvents);
   for (const event of sorted) {
-    if (event.type === "void") continue;
+    if (event.type === "void" || event.type === "receive") continue;
     const receipt = event.type === "issue" ? event.receipt : legacyDocument(event.legacy);
     const existing = states.get(receipt.id);
     if (existing) {
@@ -359,6 +424,21 @@ export function receiptStates(events: ReceiptEvent[]): ReceiptState[] {
     } else state.status = "void";
     if (standing.length > 1 || voided && standing.length) state.conflict = true;
   }
+  for (const state of states.values()) {
+    const { returnOf } = state.receipt;
+    if (!returnOf || state.status !== "active") continue;
+    // A reissued receipt stands for the same sale, so its refunds move on to the new one.
+    let target = states.get(returnOf.id);
+    const passed = new Set<ReceiptState>();
+    while (target?.status === "reissued" && target.replacedBy && !passed.has(target)) {
+      passed.add(target);
+      target = states.get(target.replacedBy) ?? target;
+    }
+    if (target) (target.returns ??= []).push(state.receipt);
+  }
+  for (const state of states.values()) {
+    if (state.returns && (state.status !== "active" || !fitsReturns(state.receipt, state.returns))) state.returnConflict = true;
+  }
   const result = [...states.values()].sort((a, b) => compareEvents(b.event, a.event) || compareText(b.receipt.no, a.receipt.no));
   const byNo = new Map<string, ReceiptState>();
   for (const state of [...result].reverse()) {
@@ -370,6 +450,61 @@ export function receiptStates(events: ReceiptEvent[]): ReceiptState[] {
     state.numberConflict = "later";
   }
   return result;
+}
+
+/** Whether refunds stay within what was received, in total and for each tax rate. */
+export function fitsReturns(receipt: ReceiptDocument, returns: Pick<ReceiptDocument, "amount" | "taxLines">[]): boolean {
+  const left = returnable(receipt, returns);
+  const rates = new Set(left.taxLines.map(line => line.rate));
+  return left.amount >= 0 && left.taxLines.every(line => line.amount >= 0) &&
+    (!rates.size || returns.every(item => (item.taxLines ?? []).every(line => rates.has(line.rate))));
+}
+
+/** What can still be refunded. */
+export function returnable(receipt: ReceiptDocument, returns: Pick<ReceiptDocument, "amount" | "taxLines">[]) {
+  const sum = (rate: number) => returns.reduce((total, item) => total + (item.taxLines?.find(line => line.rate === rate)?.amount ?? 0), 0);
+  return {
+    amount: receipt.amount - returns.reduce((total, item) => total + item.amount, 0),
+    taxLines: (receipt.taxLines ?? []).map(line => ({ ...line, amount: line.amount - sum(line.rate) })),
+  };
+}
+
+export interface ReceivedState {
+  document: ReceivedDocument;
+  original: ReceiveEvent["original"];
+  event: ReceiveEvent;
+  status: "active" | "corrected" | "void";
+  history: (ReceiveEvent | VoidEvent)[];
+  replacedBy?: string;
+  /** Devices corrected the same record while offline, so it now counts more than once. */
+  conflict?: boolean;
+}
+
+/** Received documents with their current state, by transaction date, newest first. */
+export function receivedStates(events: ReceiptEvent[]): ReceivedState[] {
+  const sorted = [...events].sort(compareEvents);
+  const states = new Map<string, ReceivedState>();
+  for (const event of sorted) {
+    if (event.type === "receive" && !states.has(event.document.id)) {
+      states.set(event.document.id, { document: event.document, original: event.original, event, status: "active", history: [event] });
+    }
+  }
+  for (const event of sorted) {
+    const closed = event.type === "void" ? event.receiptId : event.type === "receive" ? event.document.relation?.id : undefined;
+    const state = closed === undefined ? undefined : states.get(closed);
+    if (!state || event.type !== "void" && event.type !== "receive" || state.history.includes(event)) continue;
+    state.history.push(event);
+    if (event.type === "receive") {
+      state.status = "corrected";
+      state.replacedBy ??= event.document.id;
+    } else if (state.status === "active") state.status = "void";
+  }
+  for (const state of states.values()) {
+    const rivals = state.history.flatMap(event => event.type === "receive" && event !== state.event ? [states.get(event.document.id)!] : [])
+      .filter(rival => rival.status !== "void");
+    if (rivals.length > 1) for (const rival of rivals) rival.conflict = true;
+  }
+  return [...states.values()].sort((a, b) => compareText(b.document.transactionDate, a.document.transactionDate) || compareEvents(b.event, a.event));
 }
 
 // --- Journal ------------------------------------------------------------
@@ -555,9 +690,22 @@ export function normalizeRegistrationNo(value: string): string | null {
 }
 
 export type ReceiptInputError = "payer" | "amount" | "issueDate" | "transactionDate" | "note" | "issuer" | "registrationNo"
-  | "taxLine" | "taxTotal" | "taxPeriod" | "taxMissing" | "reducedLabel" | "reason";
+  | "items" | "returnTooMuch" | "taxLine" | "taxTotal" | "taxPeriod" | "taxMissing" | "reducedLabel" | "reason";
 
 export type ReceiptInput = Omit<ReceiptDocument, "id" | "no" | "relation">;
+
+/** The breakdown by tax rate that follows from the items. */
+export function itemTaxLines(items: ReceiptItem[]): ReceiptTaxLine[] {
+  return TAX_RATES.filter(rate => items.some(item => item.rate === rate)).map(rate => {
+    const amount = items.reduce((sum, item) => sum + (item.rate === rate ? item.amount : 0), 0);
+    return { rate, amount, tax: Number.isSafeInteger(amount) ? includedTax(amount, rate) : 0 };
+  });
+}
+
+/** The page of the National Tax Agency's register for a number. It is only opened when the user follows the link. */
+export function registrationUrl(registrationNo: string): string {
+  return `https://www.invoice-kohyo.nta.go.jp/regno-search/detail?selRegNo=${registrationNo.replace(/^T/, "")}`;
+}
 
 const validDate = (value: string) => { try { calendarDate(value); return true; } catch { return false; } };
 
@@ -571,14 +719,17 @@ export function receiptInputErrors(input: ReceiptInput): ReceiptInputError[] {
   if (!input.issuerName.trim()) errors.push("issuer");
   if (input.registrationNo !== undefined && normalizeRegistrationNo(input.registrationNo) !== input.registrationNo) errors.push("registrationNo");
   const lines = input.taxLines ?? [];
+  if (input.items && (!input.items.length || input.items.some(item => !item.name.trim() || !TAX_RATES.includes(item.rate) || !Number.isSafeInteger(item.amount) || !item.amount) ||
+    canonicalJson(itemTaxLines(input.items)) !== canonicalJson(lines))) errors.push("items");
   if (input.registrationNo && !lines.length) errors.push("taxMissing");
   if (lines.some(line => !TAX_RATES.includes(line.rate) || !Number.isSafeInteger(line.amount) || line.amount <= 0 ||
     line.tax !== includedTax(line.amount, line.rate)) || new Set(lines.map(line => line.rate)).size !== lines.length) errors.push("taxLine");
   if (lines.length && lines.reduce((sum, line) => sum + line.amount, 0) !== input.amount) errors.push("taxTotal");
-  if (lines.some(line => line.rate === 1) &&
-    (input.transactionDate < ONE_PERCENT_PERIOD.from || input.transactionDate > ONE_PERCENT_PERIOD.to)) errors.push("taxPeriod");
+  // A refund keeps the rate of the sale.
+  const taxDate = input.returnOf?.transactionDate ?? input.transactionDate;
+  if (lines.some(line => line.rate === 1) && (taxDate < ONE_PERCENT_PERIOD.from || taxDate > ONE_PERCENT_PERIOD.to)) errors.push("taxPeriod");
   // 税率が混在するときは、どれが軽減税率の対象か分かる記載が要る。
-  if (input.registrationNo && lines.length > 1 && lines.some(line => REDUCED_RATES.includes(line.rate) && !line.label?.trim())) errors.push("reducedLabel");
+  if (input.registrationNo && !input.items && lines.length > 1 && lines.some(line => REDUCED_RATES.includes(line.rate) && !line.label?.trim())) errors.push("reducedLabel");
   return errors;
 }
 
@@ -592,8 +743,8 @@ const STAMP_DUTY: [upTo: number, duty: number][] = [
  * 印紙税額の目安 (第17号の1文書、売上代金)。電子データで渡すもの、クレジットカード払いと
  * 明記したもの、営業に関しないものは 0。税額を区分記載した課税事業者は税抜きで判定する。
  */
-export function stampDuty(receipt: Pick<ReceiptDocument, "amount" | "delivery" | "method" | "business" | "registrationNo" | "taxLines">): number {
-  if (receipt.delivery !== "paper" || receipt.method === "card" || !receipt.business) return 0;
+export function stampDuty(receipt: Pick<ReceiptDocument, "returnOf" | "amount" | "delivery" | "method" | "business" | "registrationNo" | "taxLines">): number {
+  if (receipt.returnOf || receipt.delivery !== "paper" || receipt.method === "card" || !receipt.business) return 0;
   const tax = receipt.registrationNo ? (receipt.taxLines ?? []).reduce((sum, line) => sum + line.tax, 0) : 0;
   const amount = receipt.amount - tax;
   if (amount < 50_000) return 0;
@@ -618,11 +769,18 @@ export interface ReceiptFilter {
 
 const normalize = (value: string) => value.normalize("NFKC").toLowerCase();
 
-/** Date range, amount range and payer can be combined (電子帳簿保存法施行規則2条6項5号). */
-export function filterReceipts(states: ReceiptState[], filter: ReceiptFilter): ReceiptState[] {
+/** Date range, amount range and the other party can be combined (電子帳簿保存法施行規則2条6項5号). */
+function matches(filter: ReceiptFilter, date: string, amount: number, party: string, status: string): boolean {
   const payer = normalize(filter.payer?.trim() ?? "");
-  return states.filter(({ receipt, status }) =>
-    (!filter.from || receipt.transactionDate >= filter.from) && (!filter.to || receipt.transactionDate <= filter.to) &&
-    (filter.min === undefined || receipt.amount >= filter.min) && (filter.max === undefined || receipt.amount <= filter.max) &&
-    (!payer || normalize(receipt.payerName).includes(payer)) && (!filter.status || status === filter.status));
+  return (!filter.from || date >= filter.from) && (!filter.to || date <= filter.to) &&
+    (filter.min === undefined || amount >= filter.min) && (filter.max === undefined || amount <= filter.max) &&
+    (!payer || normalize(party).includes(payer)) && (!filter.status || status === filter.status);
+}
+
+export function filterReceipts(states: ReceiptState[], filter: ReceiptFilter): ReceiptState[] {
+  return states.filter(({ receipt, status }) => matches(filter, receipt.transactionDate, receipt.amount, receipt.payerName, status));
+}
+
+export function filterReceived(states: ReceivedState[], filter: ReceiptFilter): ReceivedState[] {
+  return states.filter(({ document, status }) => matches(filter, document.transactionDate, document.amount, document.partner, status));
 }

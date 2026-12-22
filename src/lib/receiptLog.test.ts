@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { FIRST_LOG, SECOND_LOG, RECEIPT_AT, issueBody, issueEvent } from "../testing/receiptFixtures";
+import { FIRST_LOG, SECOND_LOG, RECEIPT_AT, issueBody, issueEvent, receivedInput } from "../testing/receiptFixtures";
 import { createReceiptTestSigner } from "../testing/receiptSigner";
 import {
   eventPayload, filterReceipts, finishEvent, logHeads, mergeEvents, nextEventBase,
-  parseReceiptEvent, receiptStates, verifyReceiptLog,
+  parseReceiptEvent, receivedStates, receiptStates, verifyReceiptLog,
 } from "./receiptLog";
 import { checkSeal } from "./receiptSeal";
 import { makeSeal } from "./receiptSigning";
@@ -115,4 +115,48 @@ it("combines inclusive date and amount bounds with normalized payer text and sta
   const filter = { from: "2026-07-18", to: "2026-07-18", min: 5000, max: 5000, payer: " dummy " };
   expect(filterReceipts(states, { ...filter, status: "void" }).map(state => state.receipt.id)).toEqual([target]);
   expect(filterReceipts(states, { ...filter, status: "active" }).map(state => state.receipt.id)).toEqual([issued[6].receipt.id]);
+});
+
+describe("receive event parsing", () => {
+  const body = {
+    ...nextEventBase([], FIRST_LOG, RECEIPT_AT), type: "receive" as const,
+    document: { ...receivedInput(), id: "dummy-received" },
+    original: { name: "dummy.pdf", imageMime: "application/pdf", imagePart: "f:" + "a".repeat(64), imageSize: 4 },
+  };
+
+  it("accepts a well-formed receive event", () => {
+    const event = finishEvent(body);
+    expect(parseReceiptEvent(event)).toEqual(event);
+  });
+
+  it.each([
+    ["negative amount", { document: { ...body.document, amount: -1 } }],
+    ["unknown source", { document: { ...body.document, source: "dummy" } }],
+    ["missing original name", { original: { ...body.original, name: undefined } }],
+    ["invalid part ID", { original: { ...body.original, imagePart: "dummy" } }],
+  ])("rejects a receive event with %s", (_name, overrides) => {
+    const event = finishEvent({ ...body, ...overrides } as unknown as typeof body);
+    expect(parseReceiptEvent(event)).toBeNull();
+  });
+
+  it("keeps a receive event whose kind a later version added", () => {
+    const event = finishEvent({
+      ...body, document: { ...body.document, kind: "dummy" },
+    } as unknown as typeof body);
+    expect(parseReceiptEvent(event)).toEqual(event);
+  });
+
+  it("flags a document that two devices corrected separately until one is voided", () => {
+    const first = finishEvent(body);
+    const correct = (log: string, id: string) => finishEvent({
+      ...body, log, document: { ...body.document, id, relation: { id: first.document.id, reason: "Dummy fix" } },
+    });
+    const a = correct("a".repeat(32), "dummy-a"), b = correct("b".repeat(32), "dummy-b");
+    const flags = (events: Parameters<typeof receivedStates>[0]) => receivedStates(events).filter(state => state.conflict).map(state => state.document.id).sort();
+    expect(flags([first, a])).toEqual([]);
+    expect(flags([first, a, b])).toEqual(["dummy-a", "dummy-b"]);
+    const { document: _document, original: _original, ...base } = body;
+    const voided = finishEvent({ ...base, type: "void" as const, log: b.log, seq: 2, prev: b.id, receiptId: "dummy-b", reason: "Dummy duplicate" });
+    expect(flags([first, a, b, voided])).toEqual([]);
+  });
 });

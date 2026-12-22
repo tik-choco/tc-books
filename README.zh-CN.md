@@ -9,7 +9,7 @@ tc-books 是一款基于复式记账的浏览器家庭记账应用。账簿保�
 - 快速记录收入和支出，在日记账中编辑交易，并在总账中查看各科目余额。
 - 查看每月收支、分类明细以及试算平衡表等会计报表。
 - 导入小票图片，可选用文字识别。
-- 开具收据并保存副本图像和历史记录。更正、补开和作废以追加记录的方式进行，原记录保留。支持填写日本适格发票的记载事项、搜索、ZIP 导出和二维码验证。详见[设计文档](docs/receipts-design.ja.md)和[法规对应表](docs/receipts-compliance.ja.md)（均为日文）。
+- 开具收据并保存副本图像和历史记录。更正、补开和作废以追加记录的方式进行，原记录保留。支持明细行、退货或折扣的退款凭证、保存收到的单据、填写日本适格发票的记载事项、搜索、ZIP 导出与恢复以及二维码验证。详见[设计文档](docs/receipts-design.ja.md)和[法规对应表](docs/receipts-compliance.ja.md)（均为日文）。
 - 在设置中通过加密保险库备份和恢复账簿。
 
 账簿的共享与恢复 [English](docs/ledger-sharing.en.md) · [日本語](docs/ledger-sharing.md) · [简体中文](docs/ledger-sharing.zh-CN.md)

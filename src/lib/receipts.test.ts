@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { putLegacyReceipt } from "../testing/legacyReceipts";
-import { issueEvent, journalChoice, legacyKey, legacyReceipt, receiptInput } from "../testing/receiptFixtures";
+import { issueEvent, journalChoice, legacyKey, legacyReceipt, receiptInput, returnOf } from "../testing/receiptFixtures";
 import {
   includedTax, normalizeRegistrationNo, receiptInputErrors, receiptStates, stampDuty, type ReceiptInput,
 } from "./receiptLog";
@@ -157,4 +157,22 @@ describe("book receipt data", () => {
     saveReceiptIssuerName("Dummy Issuer");
     expect(loadReceiptIssuerName()).toBe("Dummy Issuer");
   });
+});
+
+it("has zero stamp duty for a high-value paper refund document", () => {
+  const original = issueEvent([], { amount: 500_000, delivery: "paper", method: "cash", business: true }).receipt;
+  expect(stampDuty(original)).toBe(200);
+  expect(stampDuty({ ...original, returnOf: returnOf(original) })).toBe(0);
+});
+
+it.each([
+  ["2027-04-01", "2029-04-01", []],
+  ["2027-03-31", "2027-04-01", ["taxPeriod"]],
+] as const)("judges the refund's 1%% rate using the sale date %s (refund date %s)", (sold, refunded, errors) => {
+  const original = issueEvent([], { transactionDate: sold }).receipt;
+  const input = receiptInput({
+    amount: 101, taxLines: [{ rate: 1, amount: 101, tax: 1 }],
+    transactionDate: refunded, issueDate: refunded, returnOf: returnOf(original),
+  });
+  expect(receiptInputErrors(input)).toEqual(errors);
 });

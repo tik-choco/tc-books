@@ -54,7 +54,7 @@ export function ReceiptVerify({ code, onClose }: { code: string; onClose: () => 
         <p><strong>{rt.verifyGood}</strong> {rt.verifyCompare}</p>
         <dl class="rv-facts">
           <dt>No</dt><dd>{formatReceiptNo(result.claim.no)}</dd>
-          <dt>{t.amount}</dt><dd>{formatYen(result.claim.amount)}</dd>
+          <dt>{result.claim.amount < 0 ? `${t.amount} (${rt.returnTag})` : t.amount}</dt><dd>{formatYen(result.claim.amount)}</dd>
           <dt>{rt.transactionDate}</dt><dd>{result.claim.date}</dd>
           <dt>{rt.signedAt}</dt><dd>{new Date(result.signedAt).toLocaleString(locale)}</dd>
           <dt>{rt.signerKey}</dt><dd class="rv-code">{result.did}</dd>

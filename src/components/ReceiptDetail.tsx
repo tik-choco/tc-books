@@ -1,19 +1,19 @@
 // 1 枚の領収書: 交付原本の表示・保存・印刷、訂正・再交付・取消、履歴。
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
-import { Ban, ImageDown, Pencil, Printer, RotateCcw } from "lucide-preact";
+import { Ban, ImageDown, Pencil, Printer, RotateCcw, Undo2 } from "lucide-preact";
 import { todayYmd } from "../lib/journal";
 import { useLocale } from "../lib/locale";
 import { messages } from "../lib/messages";
 import { downloadBlob, receiptFileName } from "../lib/receiptImage";
-import { retentionUntil, stampDuty, type ReceiptEvent, type ReceiptState, type ReceiptStatus } from "../lib/receiptLog";
+import { retentionUntil, returnable, stampDuty, type ReceiptEvent, type ReceiptOriginal, type ReceiptState, type ReceiptStatus } from "../lib/receiptLog";
 import { fill, RECEIPT_MESSAGES, type ReceiptMessages } from "../lib/receiptMessages";
 import { renderReceipt } from "../lib/receiptRender";
 import { formatYen, issueReceipt, reissueInput, voidReceipt } from "../lib/receipts";
 import { receiptClaim, receiptCode, receiptCodeUrl } from "../lib/receiptSeal";
 import { getActiveBookId, subscribeBooks } from "../lib/store";
 import { readPart } from "../lib/vault/parts";
-import { receiptErrorText } from "./ReceiptIssueForm";
+import { receiptErrorText, RegistrationLink } from "./ReceiptIssueForm";
 import { ReceiptModal } from "./ReceiptModal";
 import { ReceiptPrintable } from "./ReceiptPrintable";
 
@@ -38,12 +38,11 @@ function triggerPrint() {
   document.body.classList.remove("receipt-printing");
 }
 
-/** 保存してある交付原本。undefined は読み込み中、null はこの端末に無い */
-function useOriginal(state: ReceiptState): { bytes: Uint8Array<ArrayBuffer>; url: string } | null | undefined {
-  const original = state.event.type === "issue" ? state.event.original : undefined;
-  const [image, setImage] = useState<{ bytes: Uint8Array<ArrayBuffer>; url: string } | null | undefined>(original ? undefined : null);
+/** 保存してあるファイル。undefined は読み込み中、null はこの端末に無い */
+export function useOriginal(original: ReceiptOriginal | undefined): { bytes: Uint8Array<ArrayBuffer>; url: string } | null | undefined {
+  const [file, setFile] = useState<{ bytes: Uint8Array<ArrayBuffer>; url: string } | null | undefined>(original ? undefined : null);
   useEffect(() => {
-    if (!original) { setImage(null); return; }
+    if (!original) { setFile(null); return; }
     let closed = false, loading = false;
     let url = "";
     async function load() {
@@ -55,19 +54,20 @@ function useOriginal(state: ReceiptState): { bytes: Uint8Array<ArrayBuffer>; url
       if (bytes) {
         const copy = new Uint8Array(bytes);
         url = URL.createObjectURL(new Blob([copy], { type: original!.imageMime }));
-        setImage({ bytes: copy, url });
-      } else setImage(null);
+        setFile({ bytes: copy, url });
+      } else setFile(null);
     }
     void load();
     // 別の端末から後で届くことがある
     const off = subscribeBooks(() => void load());
     return () => { closed = true; off(); if (url) URL.revokeObjectURL(url); };
   }, [original?.imagePart]);
-  return image;
+  return file;
 }
 
 function eventLabel(event: ReceiptEvent, id: string, t: ReceiptMessages): { label: string; reason?: string } {
   if (event.type === "import") return { label: t.eventImport };
+  if (event.type === "receive") return { label: t.eventReceive };
   if (event.type === "void") return { label: t.eventVoid, reason: event.reason };
   const { relation } = event.receipt;
   if (!relation || event.receipt.id === id) return { label: t.eventIssue };
@@ -80,14 +80,16 @@ interface Props {
   onClose: () => void;
   onOpen: (receiptId: string) => void;
   onCorrect: () => void;
+  onReturn: () => void;
 }
 
-export function ReceiptDetail({ state, replacementNo, onClose, onOpen, onCorrect }: Props): JSX.Element {
+export function ReceiptDetail({ state, replacementNo, onClose, onOpen, onCorrect, onReturn }: Props): JSX.Element {
   const locale = useLocale();
   const t = messages[locale];
   const rt = RECEIPT_MESSAGES[locale];
   const { receipt, event, status } = state;
-  const image = useOriginal(state);
+  const image = useOriginal(event.type === "issue" ? event.original : undefined);
+  const left = returnable(receipt, state.returns ?? []).amount;
   const sheet = useRef<HTMLDivElement>(null);
   const [action, setAction] = useState<"reissue" | "void" | null>(null);
   const proof = event.type === "issue" ? event.proof : undefined;
@@ -106,14 +108,15 @@ export function ReceiptDetail({ state, replacementNo, onClose, onOpen, onCorrect
 
   return (
     <ReceiptModal
-      title={`${rt.details} No. ${receipt.no}`}
+      title={`${receipt.returnOf ? rt.returnDoc : rt.details} No. ${receipt.no}`}
       wide
       onClose={onClose}
       footer={<>
         {status === "active" && <>
           <button type="button" class="rv-btn rv-btn-ghost" onClick={() => setAction("void")}><Ban size={15} /> {rt.void}</button>
           <button type="button" class="rv-btn rv-btn-ghost" onClick={() => setAction("reissue")}><RotateCcw size={15} /> {rt.reissue}</button>
-          <button type="button" class="rv-btn rv-btn-ghost" onClick={onCorrect}><Pencil size={15} /> {rt.correct}</button>
+          {!receipt.returnOf && !state.returns && <button type="button" class="rv-btn rv-btn-ghost" onClick={onCorrect}><Pencil size={15} /> {rt.correct}</button>}
+          {!receipt.returnOf && left > 0 && <button type="button" class="rv-btn rv-btn-ghost" onClick={onReturn}><Undo2 size={15} /> {rt.returnAction}</button>}
         </>}
         <button type="button" class="rv-btn rv-btn-ghost" disabled={image === undefined} onClick={image ? saveOriginal : saveCopy}>
           <ImageDown size={15} /> {image ? rt.saveOriginal : t.receiptSavePng}
@@ -127,6 +130,8 @@ export function ReceiptDetail({ state, replacementNo, onClose, onOpen, onCorrect
       </div>}
       {state.conflict && <div class="rv-notice" role="alert">{rt.conflict}</div>}
       {state.numberConflict && <div class="rv-notice" role="alert">{rt.numberConflict}</div>}
+      {state.returnConflict && <div class="rv-notice" role="alert">{rt.returnConflict}</div>}
+      {receipt.returnOf && <button type="button" class="rv-inline-btn" onClick={() => onOpen(receipt.returnOf!.id)}>{fill(rt.returnOfNo, { no: receipt.returnOf.no })}</button>}
       {image === null && <p class="rv-help">{event.type === "import" ? rt.noOriginal : rt.originalMissing}</p>}
       <div class="rv-preview-body" ref={sheet}>
         {image
@@ -135,9 +140,12 @@ export function ReceiptDetail({ state, replacementNo, onClose, onOpen, onCorrect
       </div>
 
       <dl class="rv-facts">
+        {state.returns && <><dt>{rt.returnedList}</dt><dd>{state.returns.map(item =>
+          <button type="button" key={item.id} class="rv-inline-btn" onClick={() => onOpen(item.id)}>{formatYen(item.amount)} (No. {item.no})</button>)}</dd></>}
         <dt>{rt.stamp}</dt><dd>{receipt.delivery ? formatYen(duty) : "—"}</dd>
         <dt>{rt.retention}</dt><dd>{retentionUntil(receipt)}<br /><span class="rv-help">{rt.retentionHelp}</span></dd>
       </dl>
+      {receipt.registrationNo && <RegistrationLink value={receipt.registrationNo} t={rt} />}
       <section class="rv-details">
         <strong>{rt.history}</strong>
         <ol class="rv-history">

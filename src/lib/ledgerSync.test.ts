@@ -1,5 +1,5 @@
 import { deleteLegacyReceipt, putLegacyReceipt } from "../testing/legacyReceipts";
-import { eventKey, FIRST_LOG, issueEvent, journalChoice, receiptInput, renderDummyReceipt } from "../testing/receiptFixtures";
+import { eventKey, dummyReceivedFile, FIRST_LOG, issueEvent, journalChoice, receiptInput, receivedInput, renderDummyReceipt, returnOf } from "../testing/receiptFixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, IssuedReceipt, JournalEntry, ReceiptDraft } from "../types";
 
@@ -19,7 +19,7 @@ vi.mock("./mistClient", () => ({
 vi.mock("./receiptSigning", () => ({ receiptSigner: async () => null }));
 
 import { journalProblems, logPrefix, receiptStates, reversalId, verifyReceiptLog } from "./receiptLog";
-import { issueReceipt, voidReceipt } from "./receipts";
+import { issueReceipt, receiveDocument, voidReceipt } from "./receipts";
 import { readPart } from "./vault/parts";
 import { bookInviteUrl, parseHash } from "./hashRoute";
 import { LedgerRoomSync, MAX_LEDGER_MESSAGE_BYTES } from "./ledgerSync";
@@ -485,4 +485,40 @@ it("reveals the invite without creating a new ledger metadata revision", async (
     expect(store.getActiveBook().shared).toBe(true);
     expect(await scope.snapshot()).toEqual(before);
   });
+});
+
+it("delivers a received document and its original via ledger sync", async () => {
+  const { left, right, connect } = twoPeers();
+  const event = await left.use(() => receiveDocument(left.bookId, receivedInput(), dummyReceivedFile));
+  await right.use(async () => {
+    expect(await readPart(event.original.imagePart)).toBeNull();
+  });
+  await connect();
+  await right.use(async () => {
+    expect(store.loadReceiptEvents(right.bookId)).toEqual([event]);
+    expect(await readPart(event.original.imagePart)).toEqual(dummyReceivedFile.bytes);
+  });
+});
+
+it.each(["another refund", "voiding the sale"] as const)("flags an offline refund that conflicts with %s", async otherAction => {
+  const { left, right, connect, disconnect } = twoPeers();
+  const original = await left.use(() => issueReceipt(left.bookId, { input: receiptInput() }, renderDummyReceipt));
+  await connect();
+  disconnect();
+  const refund = (bookId: string) => issueReceipt(bookId, {
+    input: receiptInput({ amount: 3000, returnOf: returnOf(original.receipt) }),
+  }, renderDummyReceipt);
+  const returned = await left.use(() => refund(left.bookId));
+  const competing = await right.use(() => otherAction === "another refund"
+    ? refund(right.bookId)
+    : voidReceipt(right.bookId, { receiptId: original.receipt.id, reason: "Dummy offline void" }));
+  await connect();
+  for (const peer of [left, right]) {
+    peer.use(() => {
+      const events = store.loadReceiptEvents(peer.bookId);
+      expect(events).toEqual(expect.arrayContaining([original, returned, competing]));
+      expect(receiptStates(events).find(state => state.receipt.id === original.receipt.id))
+        .toMatchObject({ status: otherAction === "another refund" ? "active" : "void", returnConflict: true });
+    });
+  }
 });

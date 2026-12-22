@@ -6,7 +6,7 @@ import { signFile } from '@tik-choco/mistsign';
 import { createTestSignerFromLabel } from '@tik-choco/mistsign/testing';
 import { describe, expect, it } from 'vitest';
 import { eventPayload, finishEvent, newLogId, nextEventBase, nextReceiptNo, reversalEntry } from '../src/lib/receiptLog.ts';
-import type { IssueEvent, ReceiptDocument, ReceiptEvent, Seal } from '../src/lib/receiptLog.ts';
+import type { IssueEvent, ReceiptDocument, ReceiptEvent, ReceivedDocument, Seal } from '../src/lib/receiptLog.ts';
 import { SEALED_NAME } from '../src/lib/receiptSeal.ts';
 import { appendReceiptEvent, loadReceiptEvents } from '../src/lib/store.ts';
 import type { IssuedReceipt, JournalEntry, MultiBookBundle } from '../src/types.ts';
@@ -298,5 +298,117 @@ describe('receipt locks', () => {
     expect(deletion).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('could not be deleted') }] });
     expect((await json(dir, ['get', entry.id])).entry).toEqual(entry);
     expect((await json(dir, ['mcp', 'history'])).changes).toEqual([]);
+  });
+});
+
+describe('received', () => {
+  function receive(dir: string, id: string, fields: Partial<ReceivedDocument> = {}, book = BOOK) {
+    return withStore(dir, () => {
+      const events = loadReceiptEvents(book);
+      const log = events[0]?.log ?? newLogId(events);
+      const event = finishEvent({
+        ...nextEventBase(events, log, AT),
+        type: 'receive',
+        document: {
+          id, partner: 'ＤＵＭＭＹ Vendor', kind: 'invoice', source: 'electronic', amount: 1100,
+          transactionDate: '2026-03-02', note: 'Dummy evidence', ...fields,
+        },
+        original: { name: 'dummy-invoice.pdf', imageMime: 'application/pdf', imageSize: 7, imagePart: 'f:' + 'a'.repeat(64) },
+      });
+      expect(appendReceiptEvent(book, event)).toBe(true);
+      return event;
+    });
+  }
+
+  it('lists received documents and combines inclusive date and amount, book, partner and status filters', async () => {
+    const dir = tempDir();
+    const original = receive(dir, 'dummy-original');
+    receive(dir, 'dummy-corrected-copy', { relation: { id: original.document.id, reason: 'Dummy correction' } });
+    const voided = receive(dir, 'dummy-voided');
+    withStore(dir, () => {
+      const events = loadReceiptEvents(BOOK);
+      expect(appendReceiptEvent(BOOK, finishEvent({
+        ...nextEventBase(events, voided.log, AT), type: 'void', receiptId: voided.document.id, reason: 'Dummy void',
+      }))).toBe(true);
+    });
+    receive(dir, 'dummy-earlier', { transactionDate: '2026-03-01' });
+    receive(dir, 'dummy-later', { transactionDate: '2026-03-03' });
+    receive(dir, 'dummy-cheaper', { amount: 1099 });
+    receive(dir, 'dummy-costlier', { amount: 1101 });
+    receive(dir, 'dummy-other-partner', { partner: 'Fictional provider' });
+    issue(dir, 'dummy-issued');
+    const { book } = await json(dir, ['book', 'add', 'Dummy other ledger']);
+    receive(dir, 'dummy-other-book', {}, book.id);
+
+    const args = ['received', '--book', BOOK, '--from', '2026-03-02', '--to', '2026-03-02', '--min', '1100', '--max', '1,100', '--partner', ' dummy ', '--status'];
+    expect(await json(dir, [...args, 'corrected'])).toMatchObject({ bookId: BOOK, received: [{
+      ...original.document, original: original.original, status: 'corrected', replacedBy: 'dummy-corrected-copy',
+    }] });
+    expect((await json(dir, [...args, 'active'])).received.map(({ id }: { id: string }) => id)).toEqual(['dummy-corrected-copy']);
+    expect((await json(dir, [...args, 'void'])).received.map(({ id }: { id: string }) => id)).toEqual(['dummy-voided']);
+    expect((await json(dir, ['received', '--book', 'Dummy other ledger'])).received).toMatchObject([{ id: 'dummy-other-book' }]);
+    const result = await cli(dir, [...args, 'active']);
+    expect(result.code).toBe(0);
+    expect(result.out).toMatch(/Transaction date\s+Partner\s+Amount\s+Kind\s+Status\s+File\s+Id/);
+    expect(result.out).toMatch(/¥1,100\s+invoice\s+active\s+dummy-invoice\.pdf\s+dummy-corrected-copy/);
+  });
+
+  it('validates received filters and documents them in command help', async () => {
+    const dir = tempDir();
+    for (const flag of ['--status=reissued', '--from=2026-02-30', '--max=-1']) {
+      expect(await cli(dir, ['received', flag])).toMatchObject({ code: 1 });
+    }
+    expect((await cli(dir, ['received', '--help'])).out).toContain('--partner <text>');
+    expect((await cli(dir, ['received'])).out.trim()).toBe('No matching received documents');
+  });
+});
+
+describe('refund display', () => {
+  function saleAndRefund(dir: string) {
+    const sale = issue(dir, 'dummy-sale');
+    const original = { id: sale.receipt.id, no: sale.receipt.no, transactionDate: sale.receipt.transactionDate };
+    const refund = issue(dir, 'dummy-refund', {
+      amount: 1100, registrationNo: 'T0000000000000', returnOf: original,
+      taxLines: [{ rate: 10, amount: 1100, tax: 100 }],
+      items: [{ name: 'Dummy item returned', quantity: '2', rate: 10, amount: 1100 }],
+    });
+    return { sale, refund };
+  }
+
+  it('distinguishes receipts, qualified refund invoices and refund statements in the list', async () => {
+    const dir = tempDir();
+    const { sale, refund } = saleAndRefund(dir);
+    const statement = issue(dir, 'dummy-unregistered-refund', { amount: 500, returnOf: refund.receipt.returnOf });
+    const { out } = await cli(dir, ['receipts']);
+    expect(out).toMatch(/No\.\s+Kind/);
+    for (const [event, kind] of [[sale, 'Receipt'], [refund, 'Qualified refund invoice'], [statement, 'Refund statement']] as const) {
+      expect(out).toMatch(new RegExp(`${event.receipt.no} +${kind}`));
+    }
+    expect((await json(dir, ['receipts'])).receipts).toContainEqual(expect.objectContaining({
+      id: refund.receipt.id, returnOf: refund.receipt.returnOf,
+    }));
+  });
+
+  it('shows refund items and original receipt in receipt get', async () => {
+    const dir = tempDir();
+    const { sale, refund } = saleAndRefund(dir);
+    const args = ['receipt', 'get', refund.receipt.no];
+    const { out } = await cli(dir, args);
+    expect(out).toMatch(new RegExp(`Refund of +${sale.receipt.no} \\(2026-03-02\\)`));
+    expect(out).toMatch(/Dummy item returned\s+2\s+10%\s+¥1,100/);
+    expect(await json(dir, args)).toMatchObject({
+      receipt: { items: refund.receipt.items, returnOf: refund.receipt.returnOf },
+    });
+  });
+
+  it('shows the cumulative refunded amount on the original receipt', async () => {
+    const dir = tempDir();
+    const { sale, refund } = saleAndRefund(dir);
+    const second = issue(dir, 'dummy-second-refund', { amount: 500, returnOf: refund.receipt.returnOf });
+    const args = ['receipt', 'get', sale.receipt.no];
+    expect((await cli(dir, args)).out).toMatch(/Amount refunded +¥1,600/);
+    expect(await json(dir, args)).toMatchObject({
+      refundedAmount: 1600, returns: [refund.receipt, second.receipt],
+    });
   });
 });

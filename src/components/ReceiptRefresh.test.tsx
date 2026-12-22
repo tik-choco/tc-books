@@ -26,16 +26,17 @@ vi.mock("../lib/receiptRender", async () => ({
 }));
 
 import { putLegacyReceipt } from "../testing/legacyReceipts";
-import { issueEvent, legacyReceipt } from "../testing/receiptFixtures";
+import { DUMMY_REGISTRATION_NO, dummyReceivedFile, issueEvent, legacyReceipt, RECEIPT_AT, RECEIPT_DATE, receivedInput, returnOf } from "../testing/receiptFixtures";
 import { createReceiptTestSigner } from "../testing/receiptSigner";
 import { parseHash } from "../lib/hashRoute";
-import { receiptStates } from "../lib/receiptLog";
+import { receiptStates, receivedStates } from "../lib/receiptLog";
 import { claimPayload, receiptClaim, receiptCode } from "../lib/receiptSeal";
 import { makeSeal } from "../lib/receiptSigning";
+import { receiveDocument } from "../lib/receipts";
 import { ReceiptImportButton } from "./ReceiptImport";
 import { ReceiptsView } from "../views/ReceiptsView";
-import { appendReceiptEvent, getActiveBookId, loadReceiptEvents, saveReceiptIssuerName, subscribeBooks } from "../lib/store";
-import { partId, VAULT_PART_PREFIX, writePart } from "../lib/vault/parts";
+import { appendReceiptEvent, getActiveBookId, loadEntries, loadReceiptEvents, saveReceiptIssuerName, subscribeBooks, upsertReceiptDraft } from "../lib/store";
+import { partId, readPart, VAULT_PART_PREFIX, writePart } from "../lib/vault/parts";
 
 let root: HTMLDivElement;
 beforeEach(() => { localStorage.clear(); blobs.clear(); root = document.createElement("div"); document.body.append(root); });
@@ -104,35 +105,55 @@ it.each([
 });
 
 it("recognizes a selected receipt and localizes the account choices", async () => {
-  localStorage.setItem("tc-books:locale", "en");
-  const config = emptyLlmConfig();
-  config.providers = [{ id: "test", label: "Test", baseUrl: "https://example.test/v1", apiKey: "" }];
-  config.defaultModel = { providerId: "test", model: "receipt" };
-  saveLlmConfig(config);
-  const fetchReceipt = vi.fn()
-    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "Test shop 500" } }] }))
-    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: '{"vendor":"Test shop","total":500}' } }] }));
-  vi.stubGlobal("fetch", fetchReceipt);
+  const fetchReceipt = setUpDummyScan();
+  await openReceiptImport();
+  await scanDummyImage();
 
-  act(() => render(<ReceiptImportButton />, root));
-  await act(async () => { root.querySelector("button")!.click(); });
-  expect(root.querySelector('a[href="#/settings"]')).toBeNull();
-
-  const picker = root.querySelector<HTMLInputElement>('input[type="file"]')!;
-  const transfer = new DataTransfer();
-  transfer.items.add(new File(["receipt"], "receipt.png", { type: "image/png" }));
-  await act(async () => {
-    picker.files = transfer.files;
-    picker.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-
-  await vi.waitFor(() => {
-    expect(root.querySelector<HTMLInputElement>('input[placeholder="店名"]')?.value).toBe("Test shop");
-  });
   expect(root.querySelector('option[value="food"]')?.textContent).toBe("Groceries");
   expect(root.querySelector('option[value="cash"]')?.textContent).toBe("Cash");
   expect(fetchReceipt).toHaveBeenCalledTimes(2);
 });
+
+const dummyImageBytes = new Uint8Array([137, 80, 78, 71, 0, 255]);
+
+function setUpDummyScan() {
+  localStorage.setItem("tc-books:locale", "en");
+  const config = emptyLlmConfig();
+  config.providers = [{ id: "dummy", label: "Dummy", baseUrl: "https://example.test/v1", apiKey: "" }];
+  config.defaultModel = { providerId: "dummy", model: "dummy-ocr" };
+  saveLlmConfig(config);
+  const fetchReceipt = vi.fn(async (_url: string, request: RequestInit) => {
+    const body = JSON.parse(String(request.body));
+    const transcribe = body.messages.some((message: { content: unknown }) => Array.isArray(message.content));
+    return Response.json({ choices: [{ message: {
+      content: transcribe ? "Dummy shop 500" : '{"vendor":"Dummy shop","total":500}',
+    } }] });
+  });
+  vi.stubGlobal("fetch", fetchReceipt);
+  return fetchReceipt;
+}
+
+async function openReceiptImport() {
+  await act(async () => render(<ReceiptImportButton />, root));
+  await act(async () => { root.querySelector("button")!.click(); });
+}
+
+async function chooseFile(input: HTMLInputElement, file: File) {
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
+  await act(async () => {
+    input.files = transfer.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+async function scanDummyImage(name = "dummy-scan.png") {
+  await chooseFile(root.querySelector<HTMLInputElement>('input[type="file"]')!,
+    new File([dummyImageBytes], name, { type: "image/png" }));
+  await vi.waitFor(() => {
+    expect(root.querySelector<HTMLInputElement>('input[placeholder="店名"]')?.value).toBe("Dummy shop");
+  });
+}
 
 it("shows a restored draft when its image part arrives after the checkpoint", async () => {
   const bytes = new Uint8Array([1, 2, 3]);
@@ -302,4 +323,158 @@ it.each([
   await vi.waitFor(() => expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(unreadable));
   act(() => dialog().querySelector<HTMLButtonElement>(".rv-close")!.click());
   expect(close).toHaveBeenCalledOnce();
+});
+
+function openReceivedTab(locale: "en" | "ja") {
+  localStorage.setItem("tc-books:locale", locale);
+  act(() => render(<ReceiptsView />, root));
+  clickButton(locale === "en" ? "Received documents" : "受け取った書類");
+}
+
+function dialogInput(label: string): HTMLInputElement {
+  const field = [...dialog().querySelectorAll("label")].find(item => item.querySelector("span")?.textContent === label);
+  const input = field?.querySelector("input");
+  expect(input, label).toBeDefined();
+  return input!;
+}
+
+it("registers a received document, opens it from the list, records a correction and voids the replacement", async () => {
+  openReceivedTab("en");
+  clickButton("Add document");
+  await chooseFile(dialog().querySelector<HTMLInputElement>('input[type="file"]')!,
+    new File([dummyReceivedFile.bytes], dummyReceivedFile.name, { type: dummyReceivedFile.mime }));
+  setInput(dialogInput("Other party"), "Dummy received vendor");
+  setInput(dialog().querySelector<HTMLInputElement>('input[type="number"]')!, "1100");
+  await act(async () => clickButton("Add", dialog()));
+  await vi.waitFor(() => expect(dialog().getAttribute("aria-label")).toBe("Received document"));
+  act(() => dialog().querySelector<HTMLButtonElement>(".rv-close")!.click());
+  expect(root.querySelector("tbody tr")?.textContent).toContain("Dummy received vendor");
+
+  openRow();
+  expect(dialog().querySelector(".rv-facts")?.textContent).toContain(dummyReceivedFile.name);
+  clickButton("Correct", dialog());
+  setInput(dialogInput("Reason"), "Dummy price correction");
+  setInput(dialog().querySelector<HTMLInputElement>('input[type="number"]')!, "2200");
+  await act(async () => clickButton("Record correction", dialog()));
+  await vi.waitFor(() => expect(dialog().querySelector(".rv-facts")?.textContent).toContain("¥2,200"));
+  expect(root.querySelector("tr.rv-row-closed")?.textContent).toContain("Corrected");
+
+  clickButton("Void", dialog());
+  setInput(dialogInput("Reason"), "Dummy mistaken document");
+  await act(async () => clickButton("Void", dialog()));
+  await vi.waitFor(() => expect(dialog().querySelector('[role="status"]')?.textContent).toContain("Void"));
+  expect(receivedStates(loadReceiptEvents()).map(state => state.status).sort()).toEqual(["corrected", "void"]);
+});
+
+it("warns if the selected file bytes already belong to an active received document", async () => {
+  await receiveDocument(getActiveBookId(), receivedInput(), dummyReceivedFile);
+  openReceivedTab("en");
+  clickButton("Add document");
+  await chooseFile(dialog().querySelector<HTMLInputElement>('input[type="file"]')!,
+    new File([dummyReceivedFile.bytes], "dummy-renamed.pdf", { type: dummyReceivedFile.mime }));
+  await vi.waitFor(() => expect(dialog().querySelector('[role="alert"]')?.textContent)
+    .toContain(`The same file is already here (Dummy Vendor ${RECEIPT_DATE})`));
+});
+
+it("offers download without an Open link for a stored HTML document", async () => {
+  await receiveDocument(getActiveBookId(), receivedInput(), {
+    name: "dummy.html", mime: "text/html", bytes: new TextEncoder().encode("<p>Dummy document</p>"),
+  });
+  openReceivedTab("ja");
+  openRow();
+  await vi.waitFor(() => {
+    const save = [...dialog().querySelectorAll("button")].find(button => button.textContent?.trim() === "ファイルを保存");
+    expect(save?.disabled).toBe(false);
+  });
+  expect([...dialog().querySelectorAll("a")].some(link => link.textContent?.trim() === "開く")).toBe(false);
+});
+
+it("links a normalized registration number to its entry on the public register", () => {
+  openReceivedTab("ja");
+  clickButton("書類を登録");
+  setInput(dialog().querySelector<HTMLInputElement>(`input[placeholder="${DUMMY_REGISTRATION_NO}"]`)!, "ｔ-０００００００００００００");
+  const link = [...dialog().querySelectorAll("a")].find(item => item.textContent === "国税庁の公表サイトで確認");
+  expect(link?.getAttribute("href"))
+    .toBe("https://www.invoice-kohyo.nta.go.jp/regno-search/detail?selRegNo=0000000000000");
+});
+
+it("shows the refund limit error before issuing a document above the remaining amount", () => {
+  localStorage.setItem("tc-books:locale", "en");
+  const original = issueEvent();
+  const refund = issueEvent([original], { amount: 4000, returnOf: returnOf(original.receipt) });
+  for (const event of [original, refund]) expect(appendReceiptEvent(getActiveBookId(), event)).toBe(true);
+  act(() => render(<ReceiptsView />, root));
+  const row = [...root.querySelectorAll("tbody tr")].find(item => item.textContent?.includes(original.receipt.no))!;
+  act(() => row.querySelector<HTMLButtonElement>("button")!.click());
+  clickButton("Refund", dialog());
+  const amount = dialog().querySelector<HTMLInputElement>('input[type="number"]')!;
+  expect(amount.value).toBe("1000");
+  setInput(amount, "1001");
+  clickButton("Issue receipt", dialog());
+  expect(dialog().querySelector('[role="alert"]')?.textContent)
+    .toContain("This is more than can still be refunded.");
+  expect(loadReceiptEvents()).toEqual([original, refund]);
+});
+
+function evidencePicker() {
+  const field = [...root.querySelectorAll(".ocr-field")].find(item =>
+    item.querySelector("span")?.textContent === "Keep the original picture as evidence");
+  return field?.querySelector("select");
+}
+
+function selectPaperEvidence() {
+  const picker = evidencePicker()!;
+  act(() => {
+    picker.value = "paper";
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+it("saves the original OCR image as evidence when selected", async () => {
+  setUpDummyScan();
+  await openReceiptImport();
+  await scanDummyImage();
+  selectPaperEvidence();
+  await act(async () => clickButton("仕訳を登録"));
+  await vi.waitFor(() => expect(loadReceiptEvents()).toHaveLength(1));
+  const [received] = receivedStates(loadReceiptEvents());
+  expect(received.document).toMatchObject({ kind: "receipt", source: "paper", partner: "Dummy shop", amount: 500, entryId: loadEntries()[0].id });
+  expect(received.original).toMatchObject({ name: "dummy-scan.png", imageMime: "image/png" });
+  expect(await readPart(received.original.imagePart)).toEqual(dummyImageBytes);
+});
+
+it("does not save OCR evidence by default", async () => {
+  setUpDummyScan();
+  await openReceiptImport();
+  await scanDummyImage();
+  expect(evidencePicker()?.value).toBe("");
+  await act(async () => clickButton("仕訳を登録"));
+  expect(loadEntries()).toHaveLength(1);
+  expect(loadReceiptEvents()).toEqual([]);
+});
+
+it("defaults to no evidence when scanning another file after choosing to keep the first", async () => {
+  setUpDummyScan();
+  await openReceiptImport();
+  await scanDummyImage();
+  selectPaperEvidence();
+  await act(async () => clickButton("仕訳を登録"));
+  await vi.waitFor(() => expect(loadReceiptEvents()).toHaveLength(1));
+  clickButton("続けて読み取る");
+  await scanDummyImage("dummy-second-scan.png");
+  expect(evidencePicker()?.value).toBe("");
+});
+
+it("does not offer OCR evidence when resuming a saved draft", async () => {
+  localStorage.setItem("tc-books:locale", "en");
+  await upsertReceiptDraft({
+    id: "dummy-result", stage: "result", imageName: "dummy-draft.png", imageDataUrl: "data:image/png;base64,RFVNTVk=",
+    form: { date: RECEIPT_DATE, vendor: "Dummy draft vendor", amount: "500", categoryId: "food", methodId: "cash", memo: "" },
+    createdAt: RECEIPT_AT, updatedAt: RECEIPT_AT,
+  });
+  await openReceiptImport();
+  await vi.waitFor(() => expect(root.querySelector(".ocr-draft-primary")?.textContent?.trim()).toBe("Dummy draft vendor"));
+  clickButton("再開");
+  expect(root.querySelector<HTMLInputElement>('input[placeholder="店名"]')?.value).toBe("Dummy draft vendor");
+  expect(evidencePicker()).toBeUndefined();
 });

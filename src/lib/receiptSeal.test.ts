@@ -1,11 +1,12 @@
 import { beforeAll, expect, it } from "vitest";
-import { issueEvent } from "../testing/receiptFixtures";
+import { issueEvent, returnOf } from "../testing/receiptFixtures";
 import { createReceiptTestSigner } from "../testing/receiptSigner";
 import type { Seal } from "./receiptLog";
 import { checkSeal, claimPayload, parseReceiptCode, receiptClaim, receiptCode, receiptCodeUrl } from "./receiptSeal";
 import { makeSeal } from "./receiptSigning";
 
-const { receipt } = issueEvent();
+const issued = issueEvent();
+const { receipt } = issued;
 const claim = receiptClaim(receipt);
 let seal: Seal;
 
@@ -44,3 +45,22 @@ it("changes the document fingerprint when a field outside the visible QR claim c
   expect(updated).toEqual({ ...claim, doc: expect.any(String) });
   expect(updated.doc).not.toBe(claim.doc);
 });
+
+it("round-trips a refund code with a negative claim amount", async () => {
+  const refund = refundClaim();
+  const signed = await makeSeal(claimPayload(refund), await createReceiptTestSigner());
+  const parsed = parseReceiptCode(receiptCode(refund, signed))!;
+  expect(parsed.claim).toEqual({ ...refund, amount: -receipt.amount });
+  expect(await checkSeal(claimPayload(parsed.claim), parsed.seal)).toBe(true);
+});
+
+it("rejects the issued refund claim after its amount sign is changed", async () => {
+  const refund = refundClaim();
+  const signed = await makeSeal(claimPayload(refund), await createReceiptTestSigner());
+  const parsed = parseReceiptCode(receiptCode({ ...refund, amount: -refund.amount }, signed))!;
+  expect(await checkSeal(claimPayload(parsed.claim), parsed.seal)).toBe(false);
+});
+
+function refundClaim() {
+  return receiptClaim({ ...issueEvent([issued]).receipt, returnOf: returnOf(receipt) });
+}

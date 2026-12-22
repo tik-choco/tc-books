@@ -32,7 +32,7 @@ export async function checkSeal(payload: Uint8Array, seal: Seal): Promise<boolea
 
 // --- Verification code --------------------------------------------------
 
-/** What the QR code vouches for. The rest of the receipt is covered through `doc`, its hash. */
+/** What the QR code vouches for. The amount of a refund is negative. The rest of the receipt is covered through `doc`, its hash. */
 export interface ReceiptClaim {
   no: string;
   amount: number;
@@ -46,7 +46,7 @@ function base64url(bytes: Uint8Array): string {
 }
 
 export function receiptClaim(receipt: ReceiptDocument): ReceiptClaim {
-  return { no: receipt.no, amount: receipt.amount, date: receipt.transactionDate, doc: base64url(sha256Bytes(canonicalJson(receipt))) };
+  return { no: receipt.no, amount: receipt.returnOf ? -receipt.amount : receipt.amount, date: receipt.transactionDate, doc: base64url(sha256Bytes(canonicalJson(receipt))) };
 }
 
 export function claimPayload(claim: ReceiptClaim): Uint8Array {
@@ -61,7 +61,7 @@ export function receiptCode(claim: ReceiptClaim, seal: Seal): string {
 /** Reads a code, or the link that contains it. */
 export function parseReceiptCode(value: string): { claim: ReceiptClaim; seal: Seal } | null {
   const code = value.trim().replace(/^.*#\/verify\//s, "");
-  const match = /^1\.([0-9A-Z]{5}-\d{4,10})\.(\d{1,15})\.(\d{4})(\d{2})(\d{2})\.([\w-]{43})\.(\d{1,15})\.(z[1-9A-HJ-NP-Za-km-z]{40,60})\.([\w-]{86})$/.exec(code);
+  const match = /^1\.([0-9A-Z]{5}-\d{4,10})\.(-?\d{1,15})\.(\d{4})(\d{2})(\d{2})\.([\w-]{43})\.(\d{1,15})\.(z[1-9A-HJ-NP-Za-km-z]{40,60})\.([\w-]{86})$/.exec(code);
   if (!match) return null;
   const [, no, amount, year, month, day, doc, at, did, sig] = match;
   const signedAt = new Date(Number(at));

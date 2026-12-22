@@ -28,37 +28,50 @@ function QrCode({ text }: { text: string }): JSX.Element {
 }
 
 export function ReceiptPrintable({ receipt, url }: { receipt: ReceiptDocument; url: string | null }): JSX.Element {
-  const { relation, taxLines = [], method, delivery } = receipt;
+  const { relation, taxLines = [], items = [], returnOf, method, delivery } = receipt;
   const duty = stampDuty(receipt);
   return (
     <div class="receipt-print-sheet">
       <div class="rps-head">
-        <h1 class="rps-title">領収書</h1>
+        <h1 class="rps-title">{!returnOf ? "領収書" : receipt.registrationNo ? "適格返還請求書" : "返金明細書"}</h1>
         <div class="rps-meta">
           <div>{formatReceiptNo(receipt.no)}</div>
           <div>発行日 {receipt.issueDate}</div>
-          <div>取引日 {receipt.transactionDate}</div>
+          <div>{returnOf ? "返還日" : "取引日"} {receipt.transactionDate}</div>
         </div>
       </div>
 
       {relation && <div class="rps-relation">
         {relation.type === "correct"
           ? `領収書 ${formatReceiptNo(relation.no)} を訂正したものです。訂正前の領収書は無効です。`
-          : `領収書 ${formatReceiptNo(relation.no)} の再発行です。`}
+          : `${returnOf ? "書類" : "領収書"} ${formatReceiptNo(relation.no)} の再発行です。`}
       </div>}
+
+      {returnOf && <div class="rps-relation">元の取引: {returnOf.transactionDate}　領収書 {formatReceiptNo(returnOf.no)}</div>}
 
       <div class="rps-payer">{formatPayerName(receipt.payerName)}</div>
 
       <div class="rps-amount-box">
-        <span class="rps-amount-label">金額{taxLines.length ? "（税込）" : ""}</span>
+        <span class="rps-amount-label">{returnOf ? "返還金額" : "金額"}{taxLines.length ? "（税込）" : ""}</span>
         <span class="rps-amount-value">{formatYen(receipt.amount)}</span>
         <span class="rps-amount-tail">−</span>
       </div>
 
       <div class="rps-note">但し {receipt.note}</div>
-      <div class="rps-confirm">上記正に領収いたしました</div>
-      {method && <div class="rps-method">お支払方法: {METHOD_LABEL[method]}</div>}
+      <div class="rps-confirm">{returnOf ? "上記の金額を返還いたします" : "上記正に領収いたしました"}</div>
+      {method && <div class="rps-method">{returnOf ? "返還方法" : "お支払方法"}: {METHOD_LABEL[method]}</div>}
 
+      {items.length > 0 && <table class="rps-tax">
+        <thead><tr><th>品目</th><th>数量</th><th>税率</th><th>税込金額</th></tr></thead>
+        <tbody>
+          {items.map((item, index) => <tr key={index}>
+            <td>{item.name}{REDUCED_RATES.includes(item.rate) ? "※" : ""}</td>
+            <td>{item.quantity}</td>
+            <td>{item.rate ? `${item.rate}%` : "対象外"}</td>
+            <td>{formatYen(item.amount)}</td>
+          </tr>)}
+        </tbody>
+      </table>}
       {taxLines.length > 0 && <table class="rps-tax">
         <thead><tr><th>内訳</th><th>税込金額</th><th>消費税額等</th></tr></thead>
         <tbody>

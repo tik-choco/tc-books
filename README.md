@@ -9,7 +9,7 @@ tc-books is a browser-based household bookkeeping app built around double-entry 
 - Record income and expenses with quick entry, edit transactions in the journal, and review account balances in the ledger.
 - Review monthly cash flow and category breakdowns, and view accounting reports such as the trial balance.
 - Import receipt images with optional text recognition.
-- Issue receipts and keep a copy of each with its history. Corrections, reissues and voids are added without removing the original record. Japanese qualified invoice fields, search, ZIP export and QR verification are supported. See the [design](docs/receipts-design.ja.md) and the [legal compliance table](docs/receipts-compliance.ja.md) (both in Japanese).
+- Issue receipts and keep a copy of each with its history. Corrections, reissues and voids are added without removing the original record. Line items, refund documents, storage of documents you receive, Japanese qualified invoice fields, search, ZIP export and restore, and QR verification are supported. See the [design](docs/receipts-design.ja.md) and the [legal compliance table](docs/receipts-compliance.ja.md) (both in Japanese).
 - Back up and restore your books through the encrypted vault in Settings.
 
 Ledger sharing and restore [English](docs/ledger-sharing.en.md) · [日本語](docs/ledger-sharing.md) · [简体中文](docs/ledger-sharing.zh-CN.md)

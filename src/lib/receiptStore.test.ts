@@ -1,18 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { putLegacyReceipt } from "../testing/legacyReceipts";
 import {
-  deviceKey, entryKey, eventKey, issueEvent, journalChoice, legacyKey, legacyReceipt, receiptInput,
-  renderDummyReceipt, saveStorage,
+  deviceKey, dummyReceivedFile, entryKey, eventKey, issueEvent, journalChoice, legacyKey, legacyReceipt, receiptInput,
+  receivedInput, renderDummyReceipt, returnOf, saveStorage,
 } from "../testing/receiptFixtures";
-import { finishEvent, journalProblems, logPrefix, receiptStates, reversalId, verifyReceiptLog } from "./receiptLog";
-import { buildReceiptJournalEntry, issueReceipt, reissueInput, voidReceipt } from "./receipts";
+import { finishEvent, journalProblems, logPrefix, receiptStates, receivedStates, reversalId, verifyReceiptLog } from "./receiptLog";
+import { buildReceiptJournalEntry, correctReceived, issueReceipt, receiveDocument, reissueInput, returnInput, voidReceipt, voidReceived } from "./receipts";
 import {
   appendReceiptEvent, createBook, deleteBook, deleteEntry, getActiveBookId, hasIssuedReceipts, importMultiBookBundle,
   loadBooks, loadEntries, loadLegacyReceipts, loadMultiBookBundle, loadReceiptEvents, ownReceiptLog, receiptLogEvidence,
   receiptNoOfEntry, restoreReceiptEntries, subscribeBooks, upsertEntry,
 } from "./store";
 import { METADATA_KEY } from "./vault/metadata";
-import { VAULT_PART_PREFIX } from "./vault/parts";
+import { readPart, VAULT_PART_PREFIX } from "./vault/parts";
 
 const blobs = await vi.hoisted(async () => (await import("../testing/receiptBlobs")).receiptBlobs());
 vi.mock("./mistClient", () => blobs);
@@ -350,4 +350,212 @@ it("refuses to delete a book even after its receipt is voided", async () => {
   expect(warning).toHaveBeenCalledWith(expect.stringContaining("issued receipts"));
   expect(loadBooks()).toContainEqual(book);
   expect(loadReceiptEvents(book.id)).toEqual([event, closed]);
+});
+
+describe("refunds", () => {
+  function refund(original: Awaited<ReturnType<typeof issueReceipt>>, amount: number, taxLines?: typeof original.receipt.taxLines) {
+    return issueReceipt(bookId, {
+      input: receiptInput({ amount, taxLines, returnOf: returnOf(original.receipt) }), journal: journalChoice,
+    }, renderDummyReceipt);
+  }
+
+  it("publishes the refund and its opposite journal lines together", async () => {
+    const original = await issueWithJournal();
+    const updates: { events: number; entries: number }[] = [];
+    const stop = subscribeBooks(() => updates.push({
+      events: loadReceiptEvents(bookId).length, entries: loadEntries(bookId).length,
+    }));
+    try {
+      const returned = await refund(original, 1100);
+      expect(returned.entry?.lines).toEqual([
+        { accountId: "cash", debit: 0, credit: 1100 },
+        { accountId: "salary", debit: 1100, credit: 0 },
+      ]);
+      expect(updates).toEqual([{ events: 1, entries: 1 }, { events: 2, entries: 2 }]);
+      expect(loadEntries(bookId)).toEqual(expect.arrayContaining([original.entry, returned.entry]));
+    } finally {
+      stop();
+    }
+  });
+
+  it("limits the total of two successive refunds to the sale amount", async () => {
+    const original = await issueWithJournal();
+    await refund(original, 3000);
+    await expect(refund(original, 2001)).rejects.toMatchObject({ code: "tooMuch" });
+    await refund(original, 2000);
+    expect(loadReceiptEvents(bookId)).toHaveLength(3);
+  });
+
+  async function issueMixedRates() {
+    return issueReceipt(bookId, {
+      input: receiptInput({ amount: 2180, taxLines: [
+        { rate: 10, amount: 1100, tax: 100 }, { rate: 8, amount: 1080, tax: 80 },
+      ] }),
+    }, renderDummyReceipt);
+  }
+
+  it("limits the cumulative amount refunded at a single rate even when the total fits", async () => {
+    const original = await issueMixedRates();
+    await refund(original, 550, [{ rate: 10, amount: 550, tax: 50 }]);
+    await expect(refund(original, 561, [{ rate: 10, amount: 561, tax: 51 }])).rejects.toMatchObject({ code: "tooMuch" });
+    await refund(original, 550, [{ rate: 10, amount: 550, tax: 50 }]);
+  });
+
+  it("rejects a refund at a rate absent from the original breakdown", async () => {
+    const original = await issueMixedRates();
+    await expect(refund(original, 100, [{ rate: 0, amount: 100, tax: 0 }])).rejects.toMatchObject({ code: "tooMuch" });
+  });
+
+  it.each(["void", "correct"] as const)("blocks %s of the sale until its refund is voided", async action => {
+    const original = await issueWithJournal();
+    const returned = await refund(original, 1100);
+    const close = () => action === "void"
+      ? voidReceipt(bookId, { receiptId: original.receipt.id, reason: "Dummy void" })
+      : issueReceipt(bookId, {
+        input: receiptInput(), replaces: { id: original.receipt.id, type: action, reason: "Dummy correction" },
+      }, renderDummyReceipt);
+    await expect(close()).rejects.toMatchObject({ code: "returned" });
+    await voidReceipt(bookId, { receiptId: returned.receipt.id, reason: "Dummy mistaken refund" });
+    await close();
+    expect(receiptStates(loadReceiptEvents(bookId)).find(state => state.receipt.id === original.receipt.id)?.status)
+      .toBe(action === "void" ? "void" : "corrected");
+  });
+
+  it("carries previous refunds to a reissued receipt and calculates its remaining balance", async () => {
+    const original = await issueMixedRates();
+    const returned = await refund(original, 550, [{ rate: 10, amount: 550, tax: 50 }]);
+    const reissued = await issueReceipt(bookId, {
+      input: reissueInput(original.receipt), replaces: { id: original.receipt.id, type: "reissue", reason: "Dummy reissue" },
+    }, renderDummyReceipt);
+    const states = receiptStates(loadReceiptEvents(bookId));
+    const replacement = states.find(state => state.receipt.id === reissued.receipt.id)!;
+    expect(replacement.returns).toEqual([returned.receipt]);
+    expect(returnInput(replacement)).toMatchObject({
+      amount: 1630, returnOf: returnOf(reissued.receipt), taxLines: [
+        { rate: 10, amount: 550, tax: 50 }, { rate: 8, amount: 1080, tax: 80 },
+      ],
+    });
+    expect(states.find(state => state.receipt.id === original.receipt.id)?.returns).toBeUndefined();
+  });
+
+  it("posts the opposite of a refund entry when voiding the refund", async () => {
+    const original = await issueWithJournal();
+    const returned = await refund(original, 1100);
+    const voided = await voidReceipt(bookId, { receiptId: returned.receipt.id, reason: "Dummy mistaken refund", date: "2026-07-20" });
+    expect(voided.reversal).toMatchObject({ id: reversalId(returned.entry!.id), date: "2026-07-20", lines: [
+      { accountId: "cash", debit: 1100, credit: 0 },
+      { accountId: "salary", debit: 0, credit: 1100 },
+    ] });
+    expect(loadEntries(bookId)).toContainEqual(voided.reversal);
+  });
+
+  it("rejects a correction of a refund document", async () => {
+    const original = await issueWithJournal();
+    const returned = await refund(original, 1100);
+    await expect(issueReceipt(bookId, {
+      input: reissueInput(returned.receipt), replaces: { id: returned.receipt.id, type: "correct", reason: "Dummy correction" },
+    }, renderDummyReceipt)).rejects.toMatchObject({ code: "closed" });
+  });
+
+  it("reissues a refund document without adding a journal entry", async () => {
+    const original = await issueWithJournal();
+    const returned = await refund(original, 1100);
+    const before = loadEntries(bookId);
+    const reissued = await issueReceipt(bookId, {
+      input: reissueInput(returned.receipt), replaces: { id: returned.receipt.id, type: "reissue", reason: "Dummy reissue" },
+    }, renderDummyReceipt);
+    expect(reissued.receipt).toMatchObject({ returnOf: returnOf(original.receipt), relation: { type: "reissue", id: returned.receipt.id } });
+    expect(reissued.entry).toEqual(returned.entry);
+    expect(loadEntries(bookId)).toEqual(before);
+  });
+});
+
+describe("received documents", () => {
+  const receive = () => receiveDocument(bookId, receivedInput(), dummyReceivedFile);
+
+  it("preserves the received file name, MIME type and exact bytes", async () => {
+    const event = await receive();
+    expect(loadReceiptEvents(bookId)).toEqual([event]);
+    expect(event.original).toMatchObject({
+      name: dummyReceivedFile.name, imageMime: dummyReceivedFile.mime, imageSize: dummyReceivedFile.bytes.length,
+    });
+    expect(await readPart(event.original.imagePart)).toEqual(dummyReceivedFile.bytes);
+  });
+
+  it("does not append a receive event if the original cannot be stored", async () => {
+    const failed = failWrite(key => key.startsWith(VAULT_PART_PREFIX));
+    await expect(receive()).rejects.toThrow("dummy quota failure");
+    expect(failed).toHaveBeenCalledOnce();
+    expect(loadReceiptEvents(bookId)).toEqual([]);
+  });
+
+  it("keeps the original record and its file after a correction", async () => {
+    const first = await receive();
+    const corrected = await correctReceived(bookId, first.document.id, receivedInput({ amount: 2200 }), " Dummy updated amount ");
+    const events = loadReceiptEvents(bookId);
+    expect(events).toEqual([first, corrected]);
+    expect(receivedStates(events)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ document: first.document, status: "corrected", replacedBy: corrected.document.id }),
+      expect.objectContaining({ document: expect.objectContaining({
+        amount: 2200, relation: { id: first.document.id, reason: "Dummy updated amount" },
+      }), status: "active" }),
+    ]));
+    expect(corrected.original).toEqual(first.original);
+    expect(await readPart(first.original.imagePart)).toEqual(dummyReceivedFile.bytes);
+  });
+
+  it("keeps the document and file after voiding its record", async () => {
+    const first = await receive();
+    const closed = await voidReceived(bookId, first.document.id, "Dummy recorded by mistake");
+    expect(receivedStates(loadReceiptEvents(bookId))).toMatchObject([{
+      event: first, status: "void", history: [first, closed],
+    }]);
+    expect(await readPart(first.original.imagePart)).toEqual(dummyReceivedFile.bytes);
+  });
+
+  it.each(["correct", "void"] as const)("answers closed on a second %s operation", async action => {
+    const first = await receive();
+    const close = () => action === "correct"
+      ? correctReceived(bookId, first.document.id, receivedInput({ amount: 2200 }), "Dummy corrected")
+      : voidReceived(bookId, first.document.id, "Dummy voided");
+    const closed = await close();
+    await expect(close()).rejects.toMatchObject({ code: "closed" });
+    expect(loadReceiptEvents(bookId)).toEqual([first, closed]);
+  });
+
+  it("leaves issued states and journal diagnostics unchanged on receipt of a linked file", async () => {
+    await issueWithJournal();
+    const before = loadReceiptEvents(bookId);
+    await receiveDocument(bookId, receivedInput({ entryId: "dummy-missing-journal-entry" }), dummyReceivedFile);
+    const events = loadReceiptEvents(bookId);
+    expect(receiptStates(events)).toEqual(receiptStates(before));
+    expect(journalProblems(events, loadEntries(bookId))).toEqual([]);
+  });
+
+  it("does not use an issue number when appending a receive event", async () => {
+    const first = await receive();
+    const issued = await issueWithJournal();
+    expect(issued).toMatchObject({ seq: 2, prev: first.id, receipt: { no: `${logPrefix(first.log)}-0001` } });
+  });
+
+  it("protects a book containing only a received document from deletion", async () => {
+    const book = createBook("Dummy evidence ledger", "circle");
+    const first = await receiveDocument(book.id, receivedInput(), dummyReceivedFile);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    deleteBook(book.id);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(loadBooks()).toContainEqual(book);
+    expect(loadReceiptEvents(book.id)).toEqual([first]);
+  });
+
+  it("includes received documents in verification and reports an edited stored record", async () => {
+    const first = await receive();
+    expect(await verifyReceiptLog(loadReceiptEvents(bookId), receiptLogEvidence(bookId)))
+      .toMatchObject({ events: 1, problems: [] });
+    localStorage.setItem(eventKey(bookId), JSON.stringify({
+      v: 1, events: [{ ...first, document: { ...first.document, amount: 1 } }],
+    }));
+    const report = await verifyReceiptLog(loadReceiptEvents(bookId), receiptLogEvidence(bookId));
+    expect(report.problems).toContainEqual({ kind: "damaged" });
+  });
 });

@@ -22,8 +22,11 @@ import { BooksAiSettings } from "../components/BooksAiSettings";
 import { BooksMcpSettings } from "../components/BooksMcpSettings";
 import { JoinLedgerForm, LedgerSharing } from "../components/LedgerSharing";
 import { AI_MESSAGES } from "../lib/llmMessages";
-import { RECEIPT_MESSAGES } from "../lib/receiptMessages";
-import { createBook, deleteBook, getActiveBookId, hasIssuedReceipts, importMultiBookBundle, JOINED_BOOK_EPOCH, loadBooks, loadMultiBookBundle, renameBook, setActiveBook, subscribeBooks, updateBookKind } from "../lib/store";
+import { exportReceipts, importReceiptArchive } from "../lib/receiptExport";
+import { receivedStates, receiptStates, verifyReceiptLog } from "../lib/receiptLog";
+import { fill, RECEIPT_MESSAGES } from "../lib/receiptMessages";
+import { checkSeal } from "../lib/receiptSeal";
+import { createBook, deleteBook, getActiveBook, getActiveBookId, hasIssuedReceipts, importMultiBookBundle, JOINED_BOOK_EPOCH, loadBooks, loadMultiBookBundle, loadReceiptEvents, receiptLogEvidence, renameBook, setActiveBook, subscribeBooks, updateBookKind } from "../lib/store";
 import type { Book, BookKind } from "../types";
 import { BOOK_KIND_ORDER } from "../components/BookSwitcher";
 import { VaultPanel } from "@tik-choco/mistvault/preact";
@@ -222,15 +225,39 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
     downloadBlob(new Blob([JSON.stringify(loadMultiBookBundle(), null, 2)], { type: "application/json" }), "tc-books-backup.json");
   }
 
+  async function handleExportArchive() {
+    const book = getActiveBook();
+    const rt = RECEIPT_MESSAGES[appLocale];
+    try {
+      const events = loadReceiptEvents(book.id);
+      const report = await verifyReceiptLog(events, { ...receiptLogEvidence(book.id), checkSeal });
+      const { bytes, missing } = await exportReceipts(book, receiptStates(events), receivedStates(events), report);
+      downloadBlob(new Blob([bytes], { type: "application/zip" }), `tc-books-${new Date().toISOString().slice(0, 10)}.zip`);
+      if (missing.length) setImportOutcome({ ok: false, text: fill(rt.exportMissing, { numbers: missing.join(", ") }) });
+    } catch (error) {
+      console.warn("tc-books: failed to export the archive", error);
+      setImportOutcome({ ok: false, text: rt.exportFailed });
+    }
+  }
+
   async function handleImportFile(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     input.value = "";
     if (!file) return;
     try {
-      const text = await file.text();
+      const bytes = new Uint8Array(await file.arrayBuffer());
       if (!window.confirm(copy.importConfirm)) return;
-      const r = importMultiBookBundle(text);
+      // ZIP は "PK" で始まる
+      const isZip = bytes[0] === 0x50 && bytes[1] === 0x4b;
+      const archive = isZip ? await importReceiptArchive(bytes) : null;
+      const r = archive ?? importMultiBookBundle(new TextDecoder().decode(bytes));
+      const rt = RECEIPT_MESSAGES[appLocale];
+      const extra = [
+        ...(r.receiptEventsAdded ? [fill(rt.eventsAdded, { count: r.receiptEventsAdded })] : []),
+        ...(archive ? [fill(rt.originalsRestored, { count: archive.originalsRestored })] : []),
+        ...(archive?.unreadable ?? []).map(name => `⚠ ${name}`),
+      ];
       setImportOutcome({
         ok: true,
         text: copy.importResult
@@ -238,7 +265,7 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
           .replace("{merged}", String(r.booksMerged))
           .replace("{added}", String(r.entriesAdded))
           .replace("{updated}", String(r.entriesUpdated))
-          .replace("{skipped}", String(r.entriesSkipped)),
+          .replace("{skipped}", String(r.entriesSkipped)) + extra.map(line => ` / ${line}`).join(""),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -464,9 +491,13 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                 <Download size={16} /> {copy.data}
               </h2>
               <p class="settings-hint">{copy.dataHint}</p>
+              <p class="settings-hint">{RECEIPT_MESSAGES[appLocale].exportAllHelp}</p>
               <div class="settings-heading-row">
                 <button type="button" class="settings-btn settings-btn-ghost" onClick={exportJson}>
                   <Download size={15} /> {copy.exportJson}
+                </button>
+                <button type="button" class="settings-btn settings-btn-ghost" onClick={handleExportArchive} title={RECEIPT_MESSAGES[appLocale].exportAllHelp}>
+                  <Download size={15} /> {RECEIPT_MESSAGES[appLocale].exportAll}
                 </button>
                 <button type="button" class="settings-btn settings-btn-ghost" onClick={() => importInput.current?.click()}>
                   <Upload size={15} /> {copy.importJson}
@@ -474,7 +505,7 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                 <input
                   ref={importInput}
                   type="file"
-                  accept="application/json,.json"
+                  accept="application/json,.json,application/zip,.zip"
                   hidden
                   data-testid="import-json-input"
                   onChange={handleImportFile}

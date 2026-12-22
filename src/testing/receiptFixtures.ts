@@ -1,12 +1,27 @@
 import type { IssuedReceipt } from "../types";
 import { finishEvent, nextEventBase, nextReceiptNo, type ReceiptDocument, type ReceiptEvent, type ReceiptInput } from "../lib/receiptLog";
-import type { RenderReceipt } from "../lib/receipts";
+import type { ReceivedInput, RenderReceipt } from "../lib/receipts";
 
 export const RECEIPT_DATE = "2026-07-16";
 export const RECEIPT_AT = RECEIPT_DATE + "T00:00:00.000Z";
 export const FIRST_LOG = "1".repeat(32);
 export const SECOND_LOG = "2".repeat(32);
 export const journalChoice = { methodAccountId: "cash", revenueAccountId: "salary" };
+export const DUMMY_REGISTRATION_NO = "T0000000000000";
+export const dummyReceivedFile = {
+  name: "dummy-invoice.pdf", mime: "application/pdf", bytes: new Uint8Array([37, 80, 68, 70, 0, 255]),
+};
+
+export function receivedInput(overrides: Partial<ReceivedInput> = {}): ReceivedInput {
+  return {
+    partner: "Dummy Vendor", kind: "invoice", source: "electronic", amount: 1100,
+    transactionDate: RECEIPT_DATE, note: "Dummy evidence", ...overrides,
+  };
+}
+
+export function returnOf({ id, no, transactionDate }: ReceiptDocument) {
+  return { id, no, transactionDate };
+}
 
 export function receiptInput(overrides: Partial<ReceiptInput> = {}): ReceiptInput {
   return {
