@@ -4,7 +4,7 @@ import type { Book } from "../types";
 import { entryDebitTotal } from "../lib/journal";
 import { useLocale } from "../lib/locale";
 import { isMcpAccessStorageKey, loadMcpPermissions, mcpBookKey, MCP_SCOPES, saveMcpScope, type McpScope, type McpScopes } from "../lib/mcpAccess";
-import { currentBooksMcp, disableBooksMcp, enableBooksMcp, pairBooksMcp } from "../lib/mcpProvider";
+import { currentBooksMcp, disableBooksMcp, enableBooksMcp, pairBooksMcp, subscribeBooksMcp } from "../lib/mcpProvider";
 import { getActiveBook, loadBooks, loadMcpJournalHistory, subscribeBooks, undoMcpChange } from "../lib/store";
 
 export const booksMcpLabels = {
@@ -102,6 +102,12 @@ export function BooksMcpSettings() {
     }
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
+  }, []);
+  useEffect(() => {
+    // MCP can start on page load or stop from another tab while this is open.
+    const update = () => setProvider(currentBooksMcp());
+    update();
+    return subscribeBooksMcp(update);
   }, []);
   useEffect(() => {
     if (!provider) return;

@@ -10,6 +10,8 @@ export const BOOKS_MCP_NAMESPACE = "tc-books";
 const PAIRING_KEY = "mist-mcp:v1:pairing";
 const GRANT_KEY = `${PAIRING_KEY}:grant:${BOOKS_MCP_NAMESPACE}`;
 const ACCESS_PREFIX = "tc-books:mcp-access-v1:";
+/** "1" once the user enables MCP, "0" after they disable it. */
+export const MCP_ENABLED_KEY = "tc-books:mcp-enabled-v1";
 export const MCP_SCOPES = ["none", "read", "gateway", "write", "destructive"] as const;
 export type McpScope = typeof MCP_SCOPES[number];
 export type McpScopes = Readonly<Record<string, McpScope>>;
@@ -52,6 +54,26 @@ export function saveMcpScope(pairingKey: string, book: Book, scope: McpScope): v
   const ticket = pairingTicket(localStorage.getItem(PAIRING_KEY));
   if (!ticket || scopesKey(ticket) !== pairingKey) throw new Error("Pairing changed");
   localStorage.setItem(pairingKey + mcpBookKey(book), scope);
+}
+
+export function saveMcpEnabled(enabled: boolean): void {
+  localStorage.setItem(MCP_ENABLED_KEY, enabled ? "1" : "0");
+}
+
+export function loadMcpEnabled(): boolean {
+  try {
+    const saved = localStorage.getItem(MCP_ENABLED_KEY);
+    if (saved !== null) return saved === "1";
+    // Before this setting existed, sharing a book with the current pairing was
+    // the only lasting sign of use. The pairing alone is not one: every app on
+    // this origin shares it.
+    const ticket = pairingTicket(localStorage.getItem(PAIRING_KEY));
+    if (!ticket) return false;
+    const prefix = scopesKey(ticket);
+    return Object.keys(localStorage).some(key => key.startsWith(prefix) && readScope(key) !== "none");
+  } catch {
+    return false;
+  }
 }
 
 export function isMcpAccessStorageKey(key: string | null): boolean {

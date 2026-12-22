@@ -13,6 +13,7 @@ vi.mock("../lib/mcpProvider", () => ({
   enableBooksMcp: vi.fn(),
   disableBooksMcp: vi.fn(),
   pairBooksMcp: vi.fn(),
+  subscribeBooksMcp: () => () => {},
 }));
 
 const root = document.createElement("div");

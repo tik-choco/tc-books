@@ -51,7 +51,7 @@ An approved connection can list books and accounts and retrieve trial balances a
 2. In tc-books, open **Settings → AI Settings → MCP** and click **Enable MCP**. Run `mistl mcp pair`, enter the one-time code, and choose the access for each book. The selected book starts with read-only access. To allow journal additions, run `mistl mcp pair --write` and select **Permissions approved in mistl** for the relevant book. Review and approve the site origin and tool list in the terminal.
 3. Register `mistl` as a local stdio MCP server in your client, with `mcp` as its argument. Keep the tc-books page open while calling its tools. Run `mistl mcp status` to check the connection and approved tools.
 
-MCP starts disabled on each page load. **Disable MCP** stops publication and keeps the pairing and book permissions for the next time you enable it. Choose **No access** to revoke access to a book, or **Forget pairing** to revoke the connection's permissions. For an existing pairing, choose which books to share in Settings. If the tool list changes, approve it again in mistl.
+Once you enable MCP, tc-books reconnects automatically each time you open the page in the same browser. **Disable MCP** stops publication in every open tab and stays off until you enable it again; the pairing and book permissions are kept. Choose **No access** to revoke access to a book, or **Forget pairing** to revoke the connection's permissions. For an existing pairing, choose which books to share in Settings. If the tool list changes, approve it again in mistl.
 
 **Activity on this browser** shows the journal entries the connection added and when. You can undo an addition while the entry is unchanged.
 

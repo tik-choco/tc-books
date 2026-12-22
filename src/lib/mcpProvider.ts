@@ -1,23 +1,39 @@
 import type { Provider, Risk } from "@tik-choco/mistlib-mcp";
 import { canonicalBytes } from "@tik-choco/mistlib-mcp/wire";
 import type { Book } from "../types";
-import { BOOKS_MCP_NAMESPACE, confirmMcpBookCall, createMcpPairingStorage, mcpScopeAllows, type McpScopes } from "./mcpAccess";
+import { BOOKS_MCP_NAMESPACE, confirmMcpBookCall, createMcpPairingStorage, loadMcpEnabled, MCP_ENABLED_KEY, mcpScopeAllows, saveMcpEnabled, type McpScopes } from "./mcpAccess";
 import { createMcpTransport } from "./mcpTransport";
 import { loadBooks } from "./store";
 
 let provider: Provider | undefined;
 let pairingScopes: McpScopes | undefined;
+// Cleared by a disable that arrives while the SDK is still loading.
+let wanted = false;
+const listeners = new Set<() => void>();
+
+function setProvider(next: Provider | undefined) {
+  provider = next;
+  for (const listener of listeners) listener();
+}
 
 export function currentBooksMcp() {
   return provider;
 }
 
-export async function enableBooksMcp(): Promise<Provider> {
+/** Calls back when MCP starts or stops on this page, including without a user action here. */
+export function subscribeBooksMcp(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+async function startProvider(): Promise<Provider> {
+  wanted = true;
   if (provider) return provider;
   const [{ createProvider }, { registerBooksTools }] = await Promise.all([
     import("@tik-choco/mistlib-mcp"),
     import("./mcpTools"),
   ]);
+  if (!wanted) throw new Error("MCP was disabled while starting");
   if (provider) return provider;
   let catalogDigest: string | undefined;
   const allows = (book: Book, risk: Risk) => mcpScopeAllows(book, risk, catalogDigest);
@@ -33,12 +49,49 @@ export async function enableBooksMcp(): Promise<Provider> {
     void crypto.subtle.digest("SHA-256", Uint8Array.from(canonicalBytes(catalog))).then(digest => {
       catalogDigest = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
     }).catch(() => { /* No grant is usable without its catalog digest. */ });
-    provider = instance;
+    setProvider(instance);
     return instance;
   } catch (error) {
     await instance.dispose().catch(() => {});
     throw error;
   }
+}
+
+async function stopProvider(): Promise<void> {
+  wanted = false;
+  const instance = provider;
+  if (!instance) return;
+  setProvider(undefined);
+  await instance.dispose();
+}
+
+/**
+ * Restores the user's last choice when the page loads; the SDK then reconnects a
+ * saved pairing. Follows the choice made in other tabs too: otherwise another
+ * tab would take over the connection as soon as this one is disabled.
+ */
+export function startBooksMcp(): () => void {
+  function follow() {
+    if (loadMcpEnabled()) {
+      startProvider().catch(error => {
+        if (wanted) console.warn("tc-books: failed to start MCP", error);
+      });
+    } else {
+      stopProvider().catch(error => console.warn("tc-books: failed to stop MCP", error));
+    }
+  }
+  function onStorage(event: StorageEvent) {
+    if (event.key === MCP_ENABLED_KEY) follow();
+  }
+  window.addEventListener("storage", onStorage);
+  follow();
+  return () => window.removeEventListener("storage", onStorage);
+}
+
+export async function enableBooksMcp(): Promise<Provider> {
+  const instance = await startProvider();
+  try { saveMcpEnabled(true); } catch { /* MCP still works until the page closes. */ }
+  return instance;
 }
 
 export async function pairBooksMcp(code: string, scopes: McpScopes): Promise<void> {
@@ -51,8 +104,10 @@ export async function pairBooksMcp(code: string, scopes: McpScopes): Promise<voi
   }
 }
 
-export async function disableBooksMcp() {
-  const instance = provider;
-  provider = undefined;
-  await instance?.dispose();
+export async function disableBooksMcp(): Promise<void> {
+  try {
+    saveMcpEnabled(false);
+  } finally {
+    await stopProvider();
+  }
 }

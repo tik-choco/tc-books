@@ -4,6 +4,7 @@ import { App } from "./app.tsx";
 import { writeAppManifest } from "./lib/appManifest";
 import { BUS_VERSION } from "./lib/sharedBus";
 import { startBooksBackupPublisher } from "./lib/booksBackupPublisher";
+import { startBooksMcp } from "./lib/mcpProvider";
 import { consumeDeviceLink } from "./lib/vault/link";
 
 import { getLocale } from "./lib/locale";
@@ -23,3 +24,6 @@ writeAppManifest({
 
 // Mirror every ledger change into tc-storage's drive (encrypted, debounced).
 startBooksBackupPublisher();
+
+// Reconnect MCP if the user has left it enabled.
+startBooksMcp();
