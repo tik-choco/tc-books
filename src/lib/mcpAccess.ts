@@ -28,6 +28,18 @@ function pairingTicket(raw: string | null) {
       ticket.instance === record.instance && ticket.origin === location.origin) return ticket;
 }
 
+// The SDK receives this record over the authenticated channel. mistl
+// enforces its live policy and revocations. Here the grant can only narrow
+// the local book permissions, and writes require a current matching grant.
+function currentGrant(raw: string, ticket: NonNullable<ReturnType<typeof pairingTicket>>, catalogDigest: string | undefined) {
+  const grant: unknown = JSON.parse(raw);
+  const now = Math.floor(Date.now() / 1000);
+  if (isNamespaceGrant(grant) && grant.namespace === BOOKS_MCP_NAMESPACE && grant.ticketId === ticket.id &&
+      grant.aud === ticket.aud && grant.iss === ticket.iss && grant.origin === ticket.origin &&
+      grant.instance === ticket.instance && grant.epoch === ticket.epoch &&
+      grant.nbf <= now && now < grant.exp && grant.catalogDigest === catalogDigest) return grant;
+}
+
 function scopesKey(ticket: { iss: string; id: string }) {
   return ACCESS_PREFIX + JSON.stringify([ticket.iss, ticket.id]) + ":";
 }
@@ -77,10 +89,10 @@ export function loadMcpEnabled(): boolean {
 }
 
 export function isMcpAccessStorageKey(key: string | null): boolean {
-  return key === null || key === PAIRING_KEY || key.startsWith(ACCESS_PREFIX);
+  return key === null || key === PAIRING_KEY || key === GRANT_KEY || key.startsWith(ACCESS_PREFIX);
 }
 
-export function createMcpPairingStorage(pendingScopes: () => McpScopes | undefined): PairingStorage {
+export function createMcpPairingStorage(pendingScopes: () => McpScopes | undefined, onGrant?: () => void): PairingStorage {
   return {
     getItem: key => localStorage.getItem(key),
     setItem(key, value) {
@@ -93,6 +105,7 @@ export function createMcpPairingStorage(pendingScopes: () => McpScopes | undefin
         for (const [bookKey, scope] of Object.entries(scopes)) localStorage.setItem(prefix + bookKey, scope);
       }
       localStorage.setItem(key, value);
+      if (key === GRANT_KEY) onGrant?.();
     },
     removeItem(key) {
       let ticket;
@@ -123,14 +136,18 @@ export function mcpScopeAllows(book: Book, risk: Risk, catalogDigest: string | u
 
     const raw = localStorage.getItem(GRANT_KEY);
     if (raw === null) return risk === "read";
-    const grant: unknown = JSON.parse(raw);
-    // The SDK receives this record over the authenticated channel. mistl
-    // enforces its live policy and revocations. Here the grant can only narrow
-    // the local book permissions, and writes require a current matching grant.
-    return isNamespaceGrant(grant) && grant.namespace === BOOKS_MCP_NAMESPACE && grant.ticketId === ticket.id &&
-      grant.aud === ticket.aud && grant.iss === ticket.iss && grant.origin === ticket.origin &&
-      grant.instance === ticket.instance && grant.epoch === ticket.epoch &&
-      grant.nbf <= now && now < grant.exp && grant.catalogDigest === catalogDigest && grant.actions.includes(risk);
+    return !!currentGrant(raw, ticket, catalogDigest)?.actions.includes(risk);
+  } catch {
+    return false;
+  }
+}
+
+/** Whether mistl has approved this tool catalog for the current pairing. Until then it publishes no tools. */
+export function mcpCatalogApproved(catalogDigest: string): boolean {
+  try {
+    const ticket = pairingTicket(localStorage.getItem(PAIRING_KEY));
+    const raw = localStorage.getItem(GRANT_KEY);
+    return !!ticket && raw !== null && !!currentGrant(raw, ticket, catalogDigest);
   } catch {
     return false;
   }

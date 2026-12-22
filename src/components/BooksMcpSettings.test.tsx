@@ -4,16 +4,18 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { base64url } from "@tik-choco/mistlib-mcp/wire";
 import { setLocale } from "../lib/locale";
 import { createMcpPairingStorage, loadMcpPermissions, mcpBookKey } from "../lib/mcpAccess";
-import { enableBooksMcp } from "../lib/mcpProvider";
+import { currentBooksMcp, enableBooksMcp } from "../lib/mcpProvider";
 import { BooksMcpSettings } from "./BooksMcpSettings";
 import { appendMcpEntry, createBook, getActiveBook, loadEntries } from "../lib/store";
 
+const mcp = vi.hoisted(() => ({ needsApproval: false, notify: () => {} }));
 vi.mock("../lib/mcpProvider", () => ({
-  currentBooksMcp: () => undefined,
+  booksMcpNeedsApproval: () => mcp.needsApproval,
+  currentBooksMcp: vi.fn(),
   enableBooksMcp: vi.fn(),
   disableBooksMcp: vi.fn(),
   pairBooksMcp: vi.fn(),
-  subscribeBooksMcp: () => () => {},
+  subscribeBooksMcp: (listener: () => void) => { mcp.notify = listener; return () => {}; },
 }));
 
 const root = document.createElement("div");
@@ -95,4 +97,29 @@ it("revokes saved access and undoes a recorded addition from settings", async ()
   expect(loadEntries(book.id)).toEqual([]);
   expect(history.textContent).toContain("Undone");
   expect(history.querySelector("button")).toBeNull();
+});
+
+it("explains how to approve the tools while connected without an approval", async () => {
+  setLocale("en");
+  mcp.needsApproval = true;
+  const instance = {
+    status: { state: "connected" as const, fingerprint: "abc" }, onStatus: () => () => {},
+    pair: vi.fn(), unpair: vi.fn(), dispose: vi.fn(), registerTool: vi.fn(),
+  };
+  vi.mocked(enableBooksMcp).mockResolvedValueOnce(instance);
+  vi.mocked(currentBooksMcp).mockReturnValueOnce(undefined).mockReturnValueOnce(undefined).mockReturnValue(instance);
+  try {
+    act(() => render(<BooksMcpSettings />, root));
+    await act(async () => { root.querySelector("button")!.click(); });
+    expect(root.querySelector('[role="status"]')?.textContent).toContain("Connected, waiting for approval in mistl");
+    expect(root.textContent).toContain("mistl mcp approve <id>");
+
+    mcp.needsApproval = false;
+    act(() => mcp.notify());
+    expect(root.querySelector('[role="status"]')?.textContent).toBe("Connected abc");
+    expect(root.textContent).not.toContain("mistl mcp approve");
+  } finally {
+    mcp.needsApproval = false;
+    vi.mocked(currentBooksMcp).mockReset();
+  }
 });

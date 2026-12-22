@@ -49,6 +49,7 @@ npm run build --if-present
 
 1. 运行 `mistl daemon start` 启动本地网关。如果网络已关闭，运行 `mistl network on`。
 2. 在 tc-books 中打开 **设置 → AI 设置 → MCP**，点击 **启用 MCP**。运行 `mistl mcp pair`，输入一次性配对码，并选择各账簿的访问权限。默认仅对当前账簿开放只读权限。如需允许添加分录，请使用 `mistl mcp pair --write`，并为相应账簿选择 **使用 mistl 批准的权限**。在终端中检查并批准网站来源和工具列表。
+   - mistl 0.4.0-beta.2 及更早版本不会在该终端中显示工具列表的确认提示，tc-books 会显示 **已连接，等待在 mistl 中批准**。请在另一个终端中运行 `mistl mcp pair-status`，找到 `phase` 为 `namespace` 且 `state` 为 `pending` 的行，并在两分钟内使用其 `id` 运行 `mistl mcp approve <id>`。如需允许添加分录，请加上 `--write`。
 3. 在 MCP 客户端中注册本地 stdio 服务器，命令为 `mistl`，参数为 `mcp`。使用工具时请保持 tc-books 页面打开。运行 `mistl mcp status` 查看连接和已批准的工具。
 
 启用一次 MCP 后，在同一浏览器中再次打开页面时会自动连接。**停用 MCP** 会在所有已打开的标签页中停止发布工具，并在您重新启用之前保持停用；配对和账簿权限会保留。选择 **禁止访问** 可撤销对应账簿的访问权限，选择 **解除配对** 可撤销该连接的权限。对于已有的配对，请在设置中选择要共享的账簿。工具列表变更后，请在 mistl 中重新批准。

@@ -1,26 +1,37 @@
 import type { Provider, Risk } from "@tik-choco/mistlib-mcp";
 import { canonicalBytes } from "@tik-choco/mistlib-mcp/wire";
 import type { Book } from "../types";
-import { BOOKS_MCP_NAMESPACE, confirmMcpBookCall, createMcpPairingStorage, loadMcpEnabled, MCP_ENABLED_KEY, mcpScopeAllows, saveMcpEnabled, type McpScopes } from "./mcpAccess";
+import { BOOKS_MCP_NAMESPACE, confirmMcpBookCall, createMcpPairingStorage, loadMcpEnabled, MCP_ENABLED_KEY, mcpCatalogApproved, mcpScopeAllows, saveMcpEnabled, type McpScopes } from "./mcpAccess";
 import { createMcpTransport } from "./mcpTransport";
 import { loadBooks } from "./store";
 
 let provider: Provider | undefined;
+// SHA-256 of the tools offered by the current provider, once computed.
+let catalogDigest: string | undefined;
 let pairingScopes: McpScopes | undefined;
 // Cleared by a disable that arrives while the SDK is still loading.
 let wanted = false;
 const listeners = new Set<() => void>();
 
+function notify() {
+  for (const listener of listeners) listener();
+}
+
 function setProvider(next: Provider | undefined) {
   provider = next;
-  for (const listener of listeners) listener();
+  notify();
 }
 
 export function currentBooksMcp() {
   return provider;
 }
 
-/** Calls back when MCP starts or stops on this page, including without a user action here. */
+/** Whether mistl still has to approve the tool list. A connection alone does not publish any tool. */
+export function booksMcpNeedsApproval(): boolean {
+  return catalogDigest !== undefined && !mcpCatalogApproved(catalogDigest);
+}
+
+/** Calls back when MCP starts or stops on this page, including without a user action here, or its approval may have changed. */
 export function subscribeBooksMcp(listener: () => void): () => void {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
@@ -35,19 +46,19 @@ async function startProvider(): Promise<Provider> {
   ]);
   if (!wanted) throw new Error("MCP was disabled while starting");
   if (provider) return provider;
-  let catalogDigest: string | undefined;
   const allows = (book: Book, risk: Risk) => mcpScopeAllows(book, risk, catalogDigest);
   const instance = createProvider({
     namespace: BOOKS_MCP_NAMESPACE,
     title: "tc-books",
     transport: createMcpTransport(),
-    storage: createMcpPairingStorage(() => pairingScopes),
+    storage: createMcpPairingStorage(() => pairingScopes, notify),
     confirm: request => provider === instance && confirmMcpBookCall(request, loadBooks, allows),
   });
   try {
     const catalog = registerBooksTools(instance, () => provider === instance, allows);
     void crypto.subtle.digest("SHA-256", Uint8Array.from(canonicalBytes(catalog))).then(digest => {
       catalogDigest = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+      notify();
     }).catch(() => { /* No grant is usable without its catalog digest. */ });
     setProvider(instance);
     return instance;

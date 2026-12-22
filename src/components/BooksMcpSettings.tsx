@@ -4,7 +4,7 @@ import type { Book } from "../types";
 import { entryDebitTotal } from "../lib/journal";
 import { useLocale } from "../lib/locale";
 import { isMcpAccessStorageKey, loadMcpPermissions, mcpBookKey, MCP_SCOPES, saveMcpScope, type McpScope, type McpScopes } from "../lib/mcpAccess";
-import { currentBooksMcp, disableBooksMcp, enableBooksMcp, pairBooksMcp, subscribeBooksMcp } from "../lib/mcpProvider";
+import { booksMcpNeedsApproval, currentBooksMcp, disableBooksMcp, enableBooksMcp, pairBooksMcp, subscribeBooksMcp } from "../lib/mcpProvider";
 import { getActiveBook, loadBooks, loadMcpJournalHistory, subscribeBooks, undoMcpChange } from "../lib/store";
 
 export const booksMcpLabels = {
@@ -23,7 +23,12 @@ export const booksMcpLabels = {
     disableFailed: "MCP 接続を終了できませんでした。ページを再読み込みして、接続を終了してください。",
     pairFailed: "mistl とペアリングできませんでした。mistl で新しいワンタイムコードを取得して、もう一度お試しください。",
     unpairFailed: "ペアリングを解除できませんでした。ページを再読み込みして、もう一度解除してください。",
-    unpaired: "ペアリング待ち", connecting: "接続中", connected: "接続済み", error: "mistl に接続できませんでした。mistl が起動していることを確認し、もう一度接続してください。",
+    unpaired: "ペアリング待ち", connecting: "接続中", connected: "接続済み",
+    awaitingApproval: "接続済み・mistl での承認待ち",
+    approvalHint: "接続できましたが、ツールを使うには mistl でツール一覧を承認する必要があります。mistl mcp pair の画面に確認が表示されたら承認してください。表示されない場合は、2分以内に次の手順で承認できます。",
+    approvalFind: "次のコマンドを実行し、phase が namespace、state が pending の行の id を控えます。",
+    approvalApprove: "その id を指定して承認します。仕訳の追加も許可する場合は、末尾に --write を付けます。",
+    error: "mistl に接続できませんでした。mistl が起動していることを確認し、もう一度接続してください。",
   },
   en: {
     description: "Choose which books to share with mistl and what the connection can access.",
@@ -40,7 +45,12 @@ export const booksMcpLabels = {
     disableFailed: "Could not close the MCP connection. Reload the page to close it.",
     pairFailed: "Could not pair with mistl. Get a new one-time code from mistl and try again.",
     unpairFailed: "Could not forget the pairing. Reload the page and try again.",
-    unpaired: "Waiting for pairing", connecting: "Connecting", connected: "Connected", error: "Could not connect to mistl. Make sure mistl is running, then try connecting again.",
+    unpaired: "Waiting for pairing", connecting: "Connecting", connected: "Connected",
+    awaitingApproval: "Connected, waiting for approval in mistl",
+    approvalHint: "The connection works, but mistl has to approve the tool list before the tools can be used. Approve it when mistl mcp pair asks. If it does not ask, approve it within two minutes as follows.",
+    approvalFind: "Run this command and note the id of the row whose phase is namespace and state is pending.",
+    approvalApprove: "Approve that id. To also allow journal additions, add --write at the end.",
+    error: "Could not connect to mistl. Make sure mistl is running, then try connecting again.",
   },
   "zh-CN": {
     description: "选择与 mistl 共享的账簿及其访问范围。",
@@ -57,7 +67,12 @@ export const booksMcpLabels = {
     disableFailed: "无法关闭 MCP 连接。请重新加载页面以关闭连接。",
     pairFailed: "无法与 mistl 配对。请从 mistl 获取新的一次性配对码后重试。",
     unpairFailed: "无法解除配对。请重新加载页面后重试。",
-    unpaired: "等待配对", connecting: "正在连接", connected: "已连接", error: "无法连接到 mistl。请确认 mistl 正在运行，然后重新连接。",
+    unpaired: "等待配对", connecting: "正在连接", connected: "已连接",
+    awaitingApproval: "已连接，等待在 mistl 中批准",
+    approvalHint: "连接成功，但需要先在 mistl 中批准工具列表才能使用工具。如果 mistl mcp pair 显示确认提示，请批准。如果没有显示，请在两分钟内按以下步骤批准。",
+    approvalFind: "运行以下命令，记下 phase 为 namespace 且 state 为 pending 的那一行的 id。",
+    approvalApprove: "使用该 id 进行批准。如需同时允许添加分录，请在末尾加上 --write。",
+    error: "无法连接到 mistl。请确认 mistl 正在运行，然后重新连接。",
   },
 };
 
@@ -81,6 +96,7 @@ export function BooksMcpSettings() {
   const copy = booksMcpLabels[locale];
   const yen = new Intl.NumberFormat(locale, { style: "currency", currency: "JPY" });
   const [provider, setProvider] = useState(currentBooksMcp);
+  const [needsApproval, setNeedsApproval] = useState(booksMcpNeedsApproval);
   const [status, setStatus] = useState<ProviderStatus>({ state: "unpaired" });
   const [books, setBooks] = useState(loadBooks);
   const [history, setHistory] = useState(() => readHistory(books));
@@ -89,6 +105,7 @@ export function BooksMcpSettings() {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<ActionError>();
+  const awaitingApproval = status.state === "connected" && needsApproval;
   const error = actionError ?? (provider && status.state === "error" ? "error" : undefined);
   useEffect(() => subscribeBooks(() => {
     const currentBooks = loadBooks();
@@ -98,21 +115,31 @@ export function BooksMcpSettings() {
   }), []);
   useEffect(() => {
     function onStorage(event: StorageEvent) {
-      if (isMcpAccessStorageKey(event.key)) setPermissions(loadMcpPermissions(loadBooks()));
+      if (!isMcpAccessStorageKey(event.key)) return;
+      setPermissions(loadMcpPermissions(loadBooks()));
+      setNeedsApproval(booksMcpNeedsApproval());
     }
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, []);
   useEffect(() => {
-    // MCP can start on page load or stop from another tab while this is open.
-    const update = () => setProvider(currentBooksMcp());
+    // MCP can start on page load, stop from another tab or be approved in mistl while this is open.
+    const update = () => {
+      setProvider(currentBooksMcp());
+      setNeedsApproval(booksMcpNeedsApproval());
+    };
     update();
     return subscribeBooksMcp(update);
   }, []);
   useEffect(() => {
     if (!provider) return;
-    const unsubscribe = provider.onStatus(setStatus);
-    setStatus(provider.status);
+    const update = (next: ProviderStatus) => {
+      setStatus(next);
+      // A new pairing is not approved, whatever the previous one was.
+      setNeedsApproval(booksMcpNeedsApproval());
+    };
+    const unsubscribe = provider.onStatus(update);
+    update(provider.status);
     return unsubscribe;
   }, [provider]);
 
@@ -154,8 +181,17 @@ export function BooksMcpSettings() {
         <>
           {(status.state !== "error" || status.fingerprint) && (
             <p role="status">
-              {status.state !== "error" && copy[status.state]} {status.fingerprint && <code>{status.fingerprint}</code>}
+              {awaitingApproval ? copy.awaitingApproval : status.state !== "error" && copy[status.state]} {status.fingerprint && <code>{status.fingerprint}</code>}
             </p>
+          )}
+          {awaitingApproval && (
+            <div class="settings-mcp-approval">
+              <p class="settings-field-hint">{copy.approvalHint}</p>
+              <ol>
+                <li>{copy.approvalFind} <code>mistl mcp pair-status</code></li>
+                <li>{copy.approvalApprove} <code>mistl mcp approve &lt;id&gt;</code></li>
+              </ol>
+            </div>
           )}
           {!permissions && !status.fingerprint && status.state !== "connecting" && (
             <form onSubmit={event => {

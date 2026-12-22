@@ -5,8 +5,7 @@
 //
 //   npm run build && MISTL_BIN=<path of mistl> npm run test:e2e
 //
-// MISTL_BIN must be a mistl that knows network.signaling_relays: released mistl (up to 0.4.0-beta.1) does not,
-// a build of mistl's develop branch does.
+// MISTL_BIN must be a mistl that knows network.signaling_relays and network.ice_servers: 0.4.0-beta.2 or later.
 // TC_BOOKS_BROWSER is the browser to use (default: Playwright's Chromium).
 // E2E_DEBUG=1 prints the console of the app's pages; E2E_KEEP=1 keeps the temporary directory (with mistl's log).
 import assert from 'node:assert/strict'
@@ -151,7 +150,7 @@ test('the web app, the CLI and MCP share the same books through MISTL', { skip, 
   fs.chmodSync(at('mistl'), 0o777)
   const { room } = await cli('cli', ['vault', 'enable'])
   await mistl('config', 'set', 'network.signaling_relays', JSON.stringify([relay.url])).catch((error) => {
-    // Released mistl up to 0.4.0-beta.1 does not have it; a build of mistl's develop branch does.
+    // mistl has it since 0.4.0-beta.2.
     throw new Error(`${process.env.MISTL_BIN} cannot use a relay of this test (network.signaling_relays): use a mistl that can\n${error.stderr ?? error.message}`)
   })
   // Only this machine: no STUN.
@@ -270,12 +269,7 @@ test('vault sync --watch carries the edits of other commands while it runs', { s
 
 // ---- The app's MCP, through the mistl gateway -------------------------------------------
 
-// Known gap (seen again 2026-12-10, mistl develop build with @tik-choco/mistlib-mcp 0.2.0): the origin pairing succeeds and the
-// app shows "Connected", but mistl never asks to approve the namespace, so no tools are published. mistl's
-// gateway drops the error of the provider's registration without logging it (mcp/secure/service.rs), so the
-// cause has to be found in mistl. Reported as todo until then; it runs and shows where it stops.
-const gatewayTodo = 'mistl never reviews the namespace catalog of the paired app'
-test('an MCP client reaches the app through the mistl gateway, within the scopes chosen in the app', { skip, todo: skip ? false : gatewayTodo, timeout: 600_000 }, async () => {
+test('an MCP client reaches the app through the mistl gateway, within the scopes chosen in the app', { skip, timeout: 600_000 }, async () => {
   // Uses the mistl node of the first test.
   const page = await openApp({})
   await page.goto(`${app}#/settings`)
@@ -300,7 +294,26 @@ test('an MCP client reaches the app through the mistl gateway, within the scopes
   await page.getByLabel('One-time code').fill(code)
   await page.locator('.settings-mcp-scopes select').first().selectOption('write')
   await page.getByRole('button', { name: 'Pair', exact: true }).click()
-  assert.equal(await paired, 0, said)
+  // mistl up to 0.4.0-beta.2 gives the request for the tool list another pair_id than the one `mcp pair` looks for
+  // (mcp/secure/service.rs, authenticate), so that command never asks. Approve it by its id then, as the app explains.
+  let done
+  void paired.then((exit) => { done = { exit } })
+  const approvals = async () => {
+    const { stdout } = await mistl('mcp', 'pair-status')
+    return JSON.parse(stdout.slice(stdout.indexOf('[')))
+  }
+  const review = await until(async () => {
+    if (done) return done
+    const rows = await approvals()
+    const origin = rows.find((row) => row.phase === 'origin')
+    return rows.find((row) => row.phase === 'namespace' && row.state === 'pending' && row.pair_id !== origin?.id)
+  }, 'the request to approve the tool list', 60_000)
+  if (review.id) {
+    await page.getByText('Connected, waiting for approval in mistl').waitFor({ timeout: 30_000 })
+    await mistl('mcp', 'approve', review.id, '--write')
+  } else assert.equal(review.exit, 0, said)
+  await page.getByText('Connected', { exact: false }).waitFor({ timeout: 30_000 })
+  await page.getByText('waiting for approval').waitFor({ state: 'detached', timeout: 30_000 })
   for (const match of said.matchAll(/"origin": "([^"]+)"/g)) requests.push(match[1])
   assert.ok(requests.includes(new URL(app).origin), said)
 

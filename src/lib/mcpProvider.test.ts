@@ -95,13 +95,15 @@ it("follows the choice made in another tab and tells the settings screen", async
 
   chooseInOtherTab("1");
   await vi.waitFor(() => expect(page.currentBooksMcp()).toBeDefined());
-  expect(changed).toHaveBeenCalledTimes(1);
+  expect(changed).toHaveBeenCalled();
 
   const instance = page.currentBooksMcp()!;
+  await settle();
+  changed.mockClear();
   chooseInOtherTab("0");
   expect(page.currentBooksMcp()).toBeUndefined();
   expect(instance.dispose).toHaveBeenCalledOnce();
-  expect(changed).toHaveBeenCalledTimes(2);
+  expect(changed).toHaveBeenCalledOnce();
 });
 
 it("does not start when disabled while the SDK is loading", async () => {

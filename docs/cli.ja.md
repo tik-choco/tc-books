@@ -202,7 +202,7 @@ sudo apparmor_parser -r /etc/apparmor.d/tc-books-chromium
 ## テスト
 
 - ユニットテスト：`npm run test`
-- エンドツーエンド：`npm run build && MISTL_BIN=<network.signaling_relays に対応した mistl> npm run test:e2e`。公開版の mistl（0.4.0-beta.1 まで）は対応していないため、次のリリースまでは mistl の develop ブランチをビルドしたものを使います。ブラウザー上の Web アプリ、CLI、CLI の MCP サーバー、独立した mistl インスタンスを、ローカルのリレーとともにすべて同じマシン上で動かします。アプリ・CLI・MCP をまたいだ追加／編集／削除、CLI で作った帳簿が同じ id でアプリに現れること、2つのライブラリが後からの編集に収束し削除を保つこと、`--watch` を確認します。ブラウザーはサンドボックスを有効にしたまま起動します。起動できない環境ではその旨を表示してテストを止めます（「ブラウザーのサンドボックス」を参照）。`TC_BOOKS_NO_SANDBOX=1` を指定したときだけ、サンドボックスなしで実行します。最後のテストは、アプリ自身の MCP を mistl のゲートウェイとペアリングし（`mistl mcp pair`）、`mistl mcp` からツールを呼びます。ペアリング後に mistl がアプリのツールを公開しない問題があるため、todo としています。`E2E_DEBUG=1` でアプリのコンソールを表示し、`E2E_KEEP=1` で mistl のログを含む一時ディレクトリを残します。
+- エンドツーエンド：`npm run build && MISTL_BIN=<mistl 0.4.0-beta.2 以降> npm run test:e2e`。ブラウザー上の Web アプリ、CLI、CLI の MCP サーバー、独立した mistl インスタンスを、ローカルのリレーとともにすべて同じマシン上で動かします。アプリ・CLI・MCP をまたいだ追加／編集／削除、CLI で作った帳簿が同じ id でアプリに現れること、2つのライブラリが後からの編集に収束し削除を保つこと、`--watch` を確認します。ブラウザーはサンドボックスを有効にしたまま起動します。起動できない環境ではその旨を表示してテストを止めます（「ブラウザーのサンドボックス」を参照）。`TC_BOOKS_NO_SANDBOX=1` を指定したときだけ、サンドボックスなしで実行します。最後のテストは、アプリ自身の MCP を mistl のゲートウェイとペアリングし（`mistl mcp pair`）、`mistl mcp` からツールを呼びます。`mistl mcp pair` がツール一覧の承認を求めない場合（mistl 0.4.0-beta.2 まで）は、`mistl mcp approve` で承認します。`E2E_DEBUG=1` でアプリのコンソールを表示し、`E2E_KEEP=1` で mistl のログを含む一時ディレクトリを残します。
 
 ## 未対応
 
