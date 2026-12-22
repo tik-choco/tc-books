@@ -21,6 +21,7 @@ export interface Io {
 export interface Output {
   text: string;
   json: object;
+  exitCode?: number;
 }
 
 export type Values = Record<string, string | boolean | (string | boolean)[] | undefined>;

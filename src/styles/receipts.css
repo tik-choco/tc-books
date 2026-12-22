@@ -108,18 +108,6 @@
   background: var(--surface-2);
 }
 
-.rv-icon-btn--danger:hover {
-  color: var(--danger-text);
-  border-color: var(--danger-border);
-  background: var(--danger-soft);
-}
-
-.rv-row-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
 /* --- History table --------------------------------------------------------- */
 
 .rv-table-wrap {
@@ -229,6 +217,12 @@
    Modal (issue form / print preview) — mirrors EntryEditor's ee- conventions
    ============================================================ */
 
+/* 画面切替の動きが重なり順を閉じ込めるので、開いている間は本文ごとヘッダーより前に出す */
+.app-main:has(.rv-overlay) {
+  position: relative;
+  z-index: 20;
+}
+
 .rv-overlay {
   position: fixed;
   inset: 0;
@@ -334,6 +328,7 @@
 
 .rv-modal-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
@@ -369,7 +364,8 @@
 }
 
 .rv-field input,
-.rv-field select {
+.rv-field select,
+.rv-tax-row input {
   font: inherit;
   font-weight: 400;
   color: var(--text);
@@ -379,6 +375,7 @@
   background: var(--surface);
 }
 
+.rv-tax-row input:focus-visible,
 .rv-field input:focus-visible,
 .rv-field select:focus-visible {
   border-color: var(--primary-border);
@@ -504,6 +501,7 @@
 }
 
 .rps-payer {
+  overflow-wrap: anywhere;
   padding-bottom: 8px;
   margin-bottom: 24px;
   border-bottom: 1.5px solid #171717;
@@ -545,6 +543,7 @@
 }
 
 .rps-note {
+  overflow-wrap: anywhere;
   margin-bottom: 6px;
   font-size: 0.95rem;
   color: #222222;
@@ -578,6 +577,8 @@
 }
 
 .rps-issuer {
+  min-width: 0;
+  overflow-wrap: anywhere;
   text-align: right;
 }
 
@@ -588,6 +589,90 @@
 }
 
 /* --- Print rules ------------------------------------------------------------- */
+
+.rps-date {
+  margin-bottom: 4px;
+}
+
+.rps-relation {
+  margin: -12px 0 20px;
+  font-size: 0.82rem;
+  color: #444444;
+}
+
+.rps-method {
+  margin-bottom: 14px;
+  font-size: 0.85rem;
+  color: #444444;
+}
+
+.rps-tax {
+  width: 100%;
+  margin-bottom: 20px;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  color: #222222;
+}
+
+.rps-tax th,
+.rps-tax td {
+  padding: 5px 8px;
+  border-bottom: 1px solid #cccccc;
+  text-align: right;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.rps-tax th:first-child,
+.rps-tax td:first-child {
+  text-align: left;
+}
+
+.rps-tax-note {
+  margin: -14px 0 20px;
+  font-size: 0.75rem;
+  color: #444444;
+}
+
+.rps-marks {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+}
+
+.rps-qr {
+  font-size: 0.62rem;
+  text-align: center;
+  color: #444444;
+}
+
+.rps-qr svg {
+  display: block;
+  margin: 0 auto 3px;
+}
+
+.rps-electronic {
+  max-width: 130px;
+  font-size: 0.68rem;
+  color: #444444;
+}
+
+.rps-registration {
+  margin-top: 4px;
+  font-size: 0.82rem;
+  color: #222222;
+}
+
+/* 保存してある交付原本 (画像) を紙の代わりに表示する */
+.receipt-print-sheet.receipt-original {
+  padding: 0;
+}
+
+.receipt-original img {
+  display: block;
+  width: 100%;
+}
 
 @media print {
   @page {
@@ -652,4 +737,101 @@
   align-items: center;
   gap: 0.4rem;
   font-size: 0.85rem;
+}
+
+/* --- 検索・検証・履歴 ------------------------------------------------------ */
+
+.rv-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.rv-filters .rv-field {
+  flex: 0 1 150px;
+}
+
+.rv-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-s);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  font-size: 0.88rem;
+}
+
+.rv-notice ul,
+.rv-history {
+  margin: 0;
+  padding-left: 1.2em;
+}
+
+.rv-help {
+  color: var(--text-subtle);
+  font-size: 0.82rem;
+}
+
+.rv-details {
+  color: var(--text-muted);
+  font-size: 0.86rem;
+}
+
+.rv-details summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.rv-details > :not(summary) {
+  margin-top: var(--space-3);
+}
+
+.rv-code {
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, monospace;
+  font-size: 0.78rem;
+}
+
+.rv-tax-row {
+  display: grid;
+  grid-template-columns: 8.5em 1fr 1.4fr 7em;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+  font-size: 0.86rem;
+}
+
+.rv-tax-row input {
+  min-width: 0;
+}
+
+.rv-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px var(--space-4);
+  margin: 0;
+  font-size: 0.88rem;
+}
+
+.rv-facts dt {
+  color: var(--text-subtle);
+}
+
+.rv-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.rv-row-closed td {
+  color: var(--text-subtle);
+}
+
+@media (max-width: 640px) {
+  .rv-tax-row {
+    grid-template-columns: 1fr 1fr;
+  }
 }

@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Account, IssuedReceipt, JournalEntry, ReceiptDraft } from '../../types';
 const blobs = vi.hoisted(() => ({ values: new Map<string, Uint8Array>(), next: 0 }));
+vi.mock('../receiptSigning', () => ({ receiptSigner: async () => null }));
 vi.mock('../mistClient', () => ({
   storageAdd: async (bytes: Uint8Array) => { const id = 'control-' + ++blobs.next; blobs.values.set(id, bytes.slice()); return id; },
   storageGet: async (id: string) => { const bytes = blobs.values.get(id); if (!bytes) throw new Error('missing'); return bytes.slice(); },
 }));
+import { putLegacyReceipt } from '../../testing/legacyReceipts';
+import { receiptInput, renderDummyReceipt } from '../../testing/receiptFixtures';
+import { issueReceipt, voidReceipt } from '../receipts';
 import * as store from '../store';
 import { createVaultAdapter } from './adapter';
 const date = '2026-01-01T00:00:00.000Z';
@@ -16,7 +20,7 @@ var other = '';
 beforeEach(async () => {
   localStorage.clear(); vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-14T00:00:00Z'));
   other = store.createBook('Other', 'circle').id;
-  store.upsertEntry(entry()); store.upsertCustomAccount(account); store.upsertIssuedReceipt(receipt); store.saveReceiptIssuerName('Shop'); await store.upsertReceiptDraft(draft);
+  store.upsertEntry(entry()); store.upsertCustomAccount(account); putLegacyReceipt(receipt); store.saveReceiptIssuerName('Shop'); await store.upsertReceiptDraft(draft);
   vi.advanceTimersByTime(1000);
 });
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -28,9 +32,9 @@ const paths: [string, () => unknown][] = [
   ['LedgerView: archive custom account', () => store.upsertCustomAccount({ ...account, archived: true })],
   ['store API: edit custom account', () => store.upsertCustomAccount({ ...account, name: 'New' })],
   ['store API: delete custom account', () => store.deleteCustomAccount('account')],
-  ['ReceiptsView: issue receipt', () => store.upsertIssuedReceipt({ ...receipt, id: 'new', issueNo: 2 })],
-  ['store API: update issued receipt', () => store.upsertIssuedReceipt({ ...receipt, payerName: 'New' })],
-  ['ReceiptsView: delete receipt', () => store.deleteIssuedReceipt('receipt')],
+  ['ReceiptsView: issue receipt', () => issueReceipt('default', { input: receiptInput() }, renderDummyReceipt)],
+  ['ReceiptsView: correct receipt', () => issueReceipt('default', { input: receiptInput(), replaces: { id: receipt.id, type: 'correct', reason: 'Dummy correction' } }, renderDummyReceipt)],
+  ['ReceiptsView: void receipt', () => voidReceipt('default', { receiptId: receipt.id, reason: 'Dummy cancellation' })],
   ['ReceiptsView: save issuer', () => store.saveReceiptIssuerName('New issuer')],
   ['ReceiptImport: create preview draft', () => store.upsertReceiptDraft({ ...draft, id: 'new' })],
   ['ReceiptImport: save scanned draft and form edits', () => store.upsertReceiptDraft({ ...draft, stage: 'result', form: { date: '2026-01-01', vendor: 'New', amount: '1', categoryId: 'food', methodId: 'cash', memo: 'Edited' } })],

@@ -4,9 +4,15 @@
 // RECEIPT_SHEET_CSS は receipts.css の .receipt-print-sheet / .rps-* 規則の逐語コピーなので、
 // receipts.css側のsheetレイアウトを変更したら同じ変更内でこちらも必ず追随させること。
 
-import type { IssuedReceipt } from "../types";
+import type { ReceiptDocument } from "./receiptLog";
 
+// 画像の中にはページ共通の規則 (index.css) が届かないので、box-sizing も自分で指定する。
 export const RECEIPT_SHEET_CSS = `
+.receipt-print-sheet,
+.receipt-print-sheet * {
+  box-sizing: border-box;
+}
+
 .receipt-print-sheet {
   width: 640px;
   max-width: none;
@@ -21,6 +27,7 @@ export const RECEIPT_SHEET_CSS = `
 
 .rps-head {
   display: flex;
+  flex-direction: row;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
@@ -46,6 +53,7 @@ export const RECEIPT_SHEET_CSS = `
 }
 
 .rps-payer {
+  overflow-wrap: anywhere;
   padding-bottom: 8px;
   margin-bottom: 24px;
   border-bottom: 1.5px solid #171717;
@@ -87,6 +95,7 @@ export const RECEIPT_SHEET_CSS = `
 }
 
 .rps-note {
+  overflow-wrap: anywhere;
   margin-bottom: 6px;
   font-size: 0.95rem;
   color: #222222;
@@ -120,6 +129,8 @@ export const RECEIPT_SHEET_CSS = `
 }
 
 .rps-issuer {
+  min-width: 0;
+  overflow-wrap: anywhere;
   text-align: right;
 }
 
@@ -128,13 +139,88 @@ export const RECEIPT_SHEET_CSS = `
   font-weight: 700;
   color: #171717;
 }
+
+.rps-date {
+  margin-bottom: 4px;
+}
+
+.rps-relation {
+  margin: -12px 0 20px;
+  font-size: 0.82rem;
+  color: #444444;
+}
+
+.rps-method {
+  margin-bottom: 14px;
+  font-size: 0.85rem;
+  color: #444444;
+}
+
+.rps-tax {
+  width: 100%;
+  margin-bottom: 20px;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  color: #222222;
+}
+
+.rps-tax th,
+.rps-tax td {
+  padding: 5px 8px;
+  border-bottom: 1px solid #cccccc;
+  text-align: right;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.rps-tax th:first-child,
+.rps-tax td:first-child {
+  text-align: left;
+}
+
+.rps-tax-note {
+  margin: -14px 0 20px;
+  font-size: 0.75rem;
+  color: #444444;
+}
+
+.rps-marks {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+}
+
+.rps-qr {
+  font-size: 0.62rem;
+  text-align: center;
+  color: #444444;
+}
+
+.rps-qr svg {
+  display: block;
+  margin: 0 auto 3px;
+}
+
+.rps-electronic {
+  max-width: 130px;
+  font-size: 0.68rem;
+  color: #444444;
+}
+
+.rps-registration {
+  margin-top: 4px;
+  font-size: 0.82rem;
+  color: #222222;
+}
 `;
 
-/** "領収書_0001_2026-07-16.png" (issueNo 4桁ゼロ埋め、5桁以上はそのまま) */
-export function receiptPngFileName(receipt: IssuedReceipt): string {
-  const s = String(receipt.issueNo);
-  const no = s.length >= 4 ? s : s.padStart(4, "0");
-  return `領収書_${no}_${receipt.issueDate}.png`;
+const UNSAFE_NAME = /[\\/:*?"<>|\u0000-\u001f\u007f]/g;
+
+/** "2026-07-16_山田太郎_5000_K7M2Q-0001.png"。日付・取引先・金額で探せる名前にする */
+export function receiptFileName(receipt: Pick<ReceiptDocument, "transactionDate" | "payerName" | "amount" | "no">, mime: string): string {
+  const payer = receipt.payerName.replace(UNSAFE_NAME, "_").slice(0, 60);
+  return `${receipt.transactionDate}_${payer}_${receipt.amount}_${receipt.no}.${mime === "image/svg+xml" ? "svg" : "png"}`;
 }
 
 /** 純粋な文字列組み立て: sheetのXHTMLをforeignObjectで包んだSVGマークアップを返す */
@@ -143,12 +229,11 @@ export function buildReceiptSvg(xhtml: string, widthPx: number, heightPx: number
 }
 
 /**
- * 表示中の .receipt-print-sheet 要素をPNG画像のBlobに変換する。
- * head末尾に一時<style>(RECEIPT_SHEET_CSS)を追加してカスケード同点で勝たせつつ、
- * 画面外(fixed, left:-9999px)の幅640pxホストにcloneNodeして高さを実測する
- * （head末尾に置くことで、ページ側の max-width:640px メディアクエリを測定時にも無効化する）。
+ * .receipt-print-sheet 要素を PNG にする。SVG を canvas に描けないブラウザでは、同じ見た目の
+ * SVG をそのまま原本にする。画面外の幅640pxのホストに複製して高さを実測する。
+ * RECEIPT_SHEET_CSS は head の末尾に一時的に足し、狭い画面用の規則に勝たせる。
  */
-export function receiptSheetToPngBlob(sheet: HTMLElement, scale = 2): Promise<Blob> {
+export async function receiptSheetToImage(sheet: HTMLElement, scale = 2): Promise<{ bytes: Uint8Array; mime: string }> {
   const styleEl = document.createElement("style");
   styleEl.textContent = RECEIPT_SHEET_CSS;
   document.head.appendChild(styleEl);
@@ -162,41 +247,44 @@ export function receiptSheetToPngBlob(sheet: HTMLElement, scale = 2): Promise<Bl
   host.appendChild(clone);
   document.body.appendChild(host);
 
+  let svg: string;
+  let height: number;
   try {
-    const height = Math.ceil(clone.getBoundingClientRect().height);
-    const xhtml = new XMLSerializer().serializeToString(clone);
-    const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(buildReceiptSvg(xhtml, 640, height));
-
-    return new Promise<Blob>((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement("canvas");
-        canvas.width = 640 * scale;
-        canvas.height = height * scale;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          reject(new Error("canvasの初期化に失敗しました"));
-          return;
-        }
-        ctx.scale(scale, scale);
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, 640, height);
-        ctx.drawImage(img, 0, 0);
-        canvas.toBlob((blob) => {
-          if (!blob) {
-            reject(new Error("PNG画像の生成に失敗しました"));
-            return;
-          }
-          resolve(blob);
-        }, "image/png");
-      };
-      img.onerror = () => reject(new Error("領収書画像の生成に失敗しました"));
-      img.src = url;
-    });
+    height = Math.ceil(clone.getBoundingClientRect().height);
+    svg = buildReceiptSvg(new XMLSerializer().serializeToString(clone), 640, height);
   } finally {
     host.remove();
     styleEl.remove();
   }
+  try {
+    const blob = await svgToPng(svg, height, scale);
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), mime: "image/png" };
+  } catch (error) {
+    console.warn("tc-books: keeping the receipt as SVG", error);
+    return { bytes: new TextEncoder().encode(svg), mime: "image/svg+xml" };
+  }
+}
+
+function svgToPng(svg: string, height: number, scale: number): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = 640 * scale;
+        canvas.height = height * scale;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("canvasの初期化に失敗しました");
+        ctx.scale(scale, scale);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, 640, height);
+        ctx.drawImage(img, 0, 0);
+        canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("PNG画像の生成に失敗しました")), "image/png");
+      } catch (error) { reject(error); }
+    };
+    img.onerror = () => reject(new Error("領収書画像の生成に失敗しました"));
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  });
 }
 
 /** BlobをファイルとしてダウンロードさせるためのDOM操作 (a[download] + click) */

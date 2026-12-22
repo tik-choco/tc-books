@@ -1,55 +1,13 @@
 // @vitest-environment node
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { run } from './app.ts';
 import { ACCESS_KEY, checkArguments } from './mcp.ts';
 import { openLibrary } from './store.ts';
 import { seed } from './sync.ts';
-import type { Io } from './app.ts';
-
-const dirs: string[] = [];
-function tempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'tc-books-'));
-  dirs.push(dir);
-  return dir;
-}
-afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
-
-interface Result {
-  code: number;
-  out: string;
-  err: string;
-}
-
-function makeIo(dir: string, stdin: string, out: string[], err: string[]): Io {
-  return {
-    stdout: (text) => void out.push(text),
-    stderr: (text) => void err.push(text),
-    stdin: async () => stdin,
-    env: {},
-    cwd: dir,
-    today: () => '2026-03-15',
-  };
-}
-
-async function cli(dir: string, args: string[], stdin = ''): Promise<Result> {
-  const out: string[] = [];
-  const err: string[] = [];
-  const code = await run(['--dir', dir, ...args], makeIo(dir, stdin, out, err));
-  return { code, out: out.join(''), err: err.join('') };
-}
-
-async function json<T = any>(dir: string, args: string[], stdin = ''): Promise<T> {
-  const result = await cli(dir, ['--json', ...args], stdin);
-  expect(result.err).toBe('');
-  expect(result.code).toBe(0);
-  return JSON.parse(result.out) as T;
-}
+import { cli, json, makeIo, tempDir } from './testHelpers.ts';
 
 async function seeded(): Promise<string> {
   const dir = tempDir();
@@ -311,7 +269,7 @@ describe('export and import', () => {
     writeFileSync(join(other, 'in.json'), readFileSync(join(dir, 'all.json')));
     const imported = await json(other, ['import', 'in.json']);
     // The default book of both merges; the others are new books with ids of their own, as in the app.
-    expect(imported).toEqual({ booksCreated: 2, booksMerged: 1, entriesAdded: 2, entriesUpdated: 0, entriesSkipped: 0, accountsChanged: 1 });
+    expect(imported).toEqual({ booksCreated: 2, booksMerged: 1, entriesAdded: 2, entriesUpdated: 0, entriesSkipped: 0, accountsChanged: 1, receiptEventsAdded: 0 });
     expect((await json(other, ['import', 'in.json']))).toMatchObject({ booksCreated: 0, booksMerged: 3, entriesAdded: 0 });
     expect((await json(other, ['books'])).books.map((b: { name: string; kind: string }) => [b.name, b.kind])).toEqual([['家計', 'household'], ['Home', 'household'], ['Club', 'circle']]);
   });
@@ -368,7 +326,7 @@ describe('export and import', () => {
       exportedAt: '2026-01-01T00:00:00.000Z',
     };
     const result = await json(other, ['import', '-'], JSON.stringify(v1));
-    expect(result).toEqual({ booksCreated: 0, booksMerged: 1, entriesAdded: 1, entriesUpdated: 0, entriesSkipped: 2, accountsChanged: 0 });
+    expect(result).toEqual({ booksCreated: 0, booksMerged: 1, entriesAdded: 1, entriesUpdated: 0, entriesSkipped: 2, accountsChanged: 0, receiptEventsAdded: 0 });
     expect((await json(other, ['books'])).books[0].id).toBe('default');
     expect((await cli(other, ['import', '-'], '{"v":3}')).code).toBe(1);
   });

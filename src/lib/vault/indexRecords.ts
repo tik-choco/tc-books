@@ -204,7 +204,10 @@ export function mergeIndex(a: Checkpoint, b: Checkpoint): Checkpoint {
   for (const t of ordinary) if (t.kind === "book") deaths.set(t.id, Math.max(deaths.get(t.id) ?? -1, t.deletedAt));
   for (const [room, t] of cutoffs) if (ids.has(room)) deaths.set(ids.get(room)!, t.deletedAt);
   const byId = new Map([...ids].map(([room, id]) => [id, identities.get(room)!]));
+  // A book with issued receipts survives a deletion made by an older version of the app.
+  const withReceipts = new Set(records.filter(r => r.kind === "receiptEvent").map(r => r.bookId));
   const merged = mergeValidatedRecords([{ v: 1, records: records.filter(r => {
+    if (r.kind === "receiptEvent" || r.kind === "book" && withReceipts.has(r.id)) return true;
     if (r.bookId) return r.updatedAt > (deaths.get(r.bookId) ?? -1);
     if (r.kind !== "book") return true;
     return Math.max(r.updatedAt, byId.get(r.id)?.contentAt ?? 0) > (deaths.get(r.id) ?? -1);
@@ -214,7 +217,9 @@ export function mergeIndex(a: Checkpoint, b: Checkpoint): Checkpoint {
     tombstones: [...merged.tombstones, ...scoped].sort(compareIds), records: merged.records.map(r => {
       if (r.kind !== "book") return r;
       const info = byId.get(r.id);
-      const contentAt = info?.contentAt || legacyContent.get(r.id) || (info?.activityKnown ? 0 : undefined);
+      const known = info?.contentAt || legacyContent.get(r.id) || (info?.activityKnown ? 0 : undefined);
+      const death = deaths.get(r.id);
+      const contentAt = withReceipts.has(r.id) && death !== undefined ? Math.max(known ?? 0, death + 1) : known;
       return { ...r, ...(info?.checkpoint ?? (info?.cfg ? { cfg: info.cfg } : info?.hint && { hint: info.hint })),
         ...(contentAt !== undefined && { contentAt }) };
     }) };

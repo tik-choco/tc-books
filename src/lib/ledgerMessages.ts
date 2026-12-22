@@ -2,7 +2,6 @@ import type { LlmSettingsLocale } from "@tik-choco/mistai/preact";
 
 const en = {
   receiptConflict: "Duplicate receipt number",
-  reissueReceipt: "Reissue with next number",
   share: "Share this ledger",
   invite: "Invite link",
   copyLink: "Copy invite link",
@@ -31,7 +30,6 @@ export const LEDGER_MESSAGES: Record<LlmSettingsLocale, typeof en> = {
   en,
   ja: {
     receiptConflict: "領収書番号が重複しています",
-    reissueReceipt: "次の番号で再発行",
     share: "この帳簿を共有",
     invite: "招待リンク",
     copyLink: "招待リンクをコピー",
@@ -57,7 +55,6 @@ export const LEDGER_MESSAGES: Record<LlmSettingsLocale, typeof en> = {
   },
   "zh-CN": {
     receiptConflict: "收据编号重复",
-    reissueReceipt: "使用下一个编号重新开具",
     share: "共享此账簿",
     invite: "邀请链接",
     copyLink: "复制邀请链接",
@@ -83,7 +80,6 @@ export const LEDGER_MESSAGES: Record<LlmSettingsLocale, typeof en> = {
   },
   "zh-TW": {
     receiptConflict: "收據編號重複",
-    reissueReceipt: "使用下一個編號重新開立",
     share: "分享此帳簿",
     invite: "邀請連結",
     copyLink: "複製邀請連結",

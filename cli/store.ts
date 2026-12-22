@@ -173,8 +173,15 @@ export function useLibrary(library: Library): void {
 export function openStore(dir: string): Store {
   const library = openLibrary(dir);
   useLibrary(library);
-  const requireSaved = (saved: boolean) => {
-    if (!saved) throw new Error('The change could not be saved');
+  const requireEntrySaved = (bookId: string, entryId: string, save: () => boolean) => {
+    // Migrate legacy receipts before the app checks its receipt log for linked entries.
+    const no = app.receiptNoOfEntry(entryId, bookId);
+    if (save()) return;
+    if (no !== null) {
+      const receipt = no ? `receipt No. ${no}` : 'a receipt';
+      throw new Error(`This entry belongs to ${receipt}. Its date and total cannot change and it cannot be deleted. Void or correct the receipt in the app instead.`);
+    }
+    throw new Error('The change could not be saved');
   };
   return {
     library,
@@ -193,13 +200,14 @@ export function openStore(dir: string): Store {
       if (current.kind !== book.kind) app.updateBookKind(book.id, book.kind);
     },
     deleteBook(id) {
+      if (app.hasIssuedReceipts(id)) throw new Error('A book with issued receipts cannot be deleted');
       if (app.loadBooks().length <= 1) throw new Error('The last book cannot be deleted');
       app.deleteBook(id);
       if (app.loadBooks().some((book) => book.id === id)) throw new Error('This book cannot be deleted now; it is still being moved to its new room');
     },
     entries: (bookId) => app.loadEntries(bookId),
-    putEntry: (bookId, entry) => requireSaved(app.upsertEntry(entry, bookId)),
-    deleteEntry: (bookId, id) => requireSaved(app.deleteEntry(id, bookId)),
+    putEntry: (bookId, entry) => requireEntrySaved(bookId, entry.id, () => app.upsertEntry(entry, bookId)),
+    deleteEntry: (bookId, id) => requireEntrySaved(bookId, id, () => app.deleteEntry(id, bookId)),
     customAccounts: (bookId) => app.loadCustomAccounts(bookId),
     putAccount: (bookId, account) => app.upsertCustomAccount(account, bookId),
     transact: (work) => library.transact(work),

@@ -24,7 +24,8 @@
 import type { Account, AccountType, Book, BookKind, BooksBundle, IssuedReceipt, JournalEntry, JournalLine, MultiBookBundle, ReceiptDraft, ReceiptDraftForm } from "../types";
 import { bytesToDataUrl, dataUrlToBytes } from "./image";
 import { storageAdd, storageGet } from "./mistClient";
-import { receiptNumberConflicts } from "./receipts";
+import { importEvent, isForked, linkedEntries, logHeads, logPrefix, mergeEvents, newLogId, parseReceiptEvent, sameTransaction } from "./receiptLog";
+import type { ReceiptEvent, ReceiptHeads } from "./receiptLog";
 import { newBookRoom, validBookRoom } from "./bookRoom";
 import { nowIso } from "./journal";
 import { mergeBook, parseBundle } from "./bundle";
@@ -50,6 +51,10 @@ const CHANGE_EVENT = "tc-books-data-changed";
 // these, so they are not part of migrateLegacyDataIfPresent.
 const ISSUED_RECEIPTS_KEY = "tc-books:issued-receipts-v1";
 const RECEIPT_ISSUER_KEY = "tc-books:receipt-issuer-v1";
+// The receipt log (receiptLog.ts) replaced ISSUED_RECEIPTS_KEY, which is now only read, to import its receipts.
+const RECEIPT_EVENTS_KEY = "tc-books:receipt-events-v1";
+/** The log this device writes to, and the latest event of every log it has seen. */
+const RECEIPT_DEVICE_KEY = "tc-books:receipt-device-v1";
 
 export const DEFAULT_BOOK_ID = "default";
 const BOOK_KINDS: BookKind[] = ["household", "circle", "business"];
@@ -71,6 +76,13 @@ function issuedReceiptsKey(bookId: string): string {
 }
 function receiptIssuerKey(bookId: string): string {
   return `${RECEIPT_ISSUER_KEY}:${bookId}`;
+}
+
+function receiptEventsKey(bookId: string): string {
+  return `${RECEIPT_EVENTS_KEY}:${bookId}`;
+}
+function receiptDeviceKey(bookId: string): string {
+  return `${RECEIPT_DEVICE_KEY}:${bookId}`;
 }
 
 const MAX_DRAFTS = 10;
@@ -274,6 +286,62 @@ function readIssuedReceiptsRaw(bookId: string): IssuedReceipt[] {
   }
 }
 
+/** The stored events. `damaged` ones no longer match their id; they are kept as evidence and never written over. */
+function readReceiptEventsRaw(bookId: string): { events: ReceiptEvent[]; damaged: unknown[] } {
+  const raw = localStorage.getItem(receiptEventsKey(bookId));
+  if (raw === null) return { events: [], damaged: [] };
+  let list: unknown[];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || !Array.isArray(parsed.events)) throw new Error("Invalid receipt log");
+    list = parsed.events;
+  } catch {
+    return { events: [], damaged: [raw] };
+  }
+  const events: ReceiptEvent[] = [], damaged: unknown[] = [];
+  for (const item of list) {
+    const event = parseReceiptEvent(item);
+    if (event) events.push(event);
+    else damaged.push(item);
+  }
+  return { events: mergeEvents(events), damaged };
+}
+
+interface ReceiptDevice {
+  log?: string;
+  heads: ReceiptHeads;
+}
+
+function readReceiptDevice(bookId: string): ReceiptDevice {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(receiptDeviceKey(bookId)) ?? "null");
+    if (!isRecord(parsed)) return { heads: {} };
+    const heads = isRecord(parsed.heads) ? Object.entries(parsed.heads).filter((pair): pair is [string, [number, string]] =>
+      Array.isArray(pair[1]) && Number.isSafeInteger(pair[1][0]) && typeof pair[1][1] === "string") : [];
+    return { heads: Object.fromEntries(heads), ...(typeof parsed.log === "string" && /^[0-9a-f]{32}$/.test(parsed.log) ? { log: parsed.log } : {}) };
+  } catch {
+    return { heads: {} };
+  }
+}
+
+/** Adds events to the stored log. Events are never removed, whatever is passed. Call inside withStorageRollback. */
+function writeReceiptEvents(bookId: string, added: ReceiptEvent[], log?: string): void {
+  const { events, damaged } = readReceiptEventsRaw(bookId);
+  const next = mergeEvents(events, added);
+  // An intact copy replaces the damaged one.
+  const intact = new Set(next.map(event => event.id));
+  const evidence = damaged.filter(item => !(isRecord(item) && typeof item.id === "string" && intact.has(item.id)));
+  if (next.length > events.length || evidence.length < damaged.length) {
+    localStorage.setItem(receiptEventsKey(bookId), JSON.stringify({ v: 1, events: [...next, ...evidence] }));
+  }
+  const device = readReceiptDevice(bookId);
+  const heads = { ...device.heads };
+  for (const [id, head] of Object.entries(logHeads(next))) if (head[0] > (heads[id]?.[0] ?? 0)) heads[id] = head;
+  const own = log ?? device.log;
+  const json = JSON.stringify({ v: 1, ...(own ? { log: own } : {}), heads });
+  if (next.length && json !== localStorage.getItem(receiptDeviceKey(bookId))) localStorage.setItem(receiptDeviceKey(bookId), json);
+}
+
 function readReceiptIssuerNameRaw(bookId: string): string {
   try {
     const raw = localStorage.getItem(receiptIssuerKey(bookId));
@@ -466,9 +534,27 @@ export function loadMcpJournalHistory(book: Book) {
   return history.map((change, index) => ({ ...change, index, canUndo: canUndoMcpChange(change, entries.get(change.entry.id)) })).reverse();
 }
 
+/** Receipts and the journal must agree, so an entry of a receipt cannot be deleted or change its date or total. */
+function breaksReceipt(bookId: string, before: JournalEntry[], after: JournalEntry[]): boolean {
+  const linked = linkedEntries(loadReceiptEvents(bookId));
+  if (!linked.size) return false;
+  const next = new Map(after.map(entry => [entry.id, entry]));
+  return before.some(entry => {
+    if (!linked.has(entry.id)) return false;
+    const changed = next.get(entry.id);
+    return !changed || !sameTransaction(entry, changed);
+  });
+}
+
+/** The number of the receipt that an entry belongs to, or null. */
+export function receiptNoOfEntry(entryId: string, bookId = getActiveBookId()): string | null {
+  return linkedEntries(loadReceiptEvents(bookId)).get(entryId) ?? null;
+}
+
 function persistEntries(bookId: string, entries: JournalEntry[], history?: { key: string; changes: McpJournalChange[] }): boolean {
   try {
     const before = readEntriesRaw(bookId);
+    if (breaksReceipt(bookId, before, entries)) return false;
     const keys = [entriesKey(bookId)];
     if (history) keys.push(history.key);
     withStorageRollback(keys, () => {
@@ -507,19 +593,6 @@ function persistDrafts(bookId: string, drafts: StoredReceiptDraft[]): void {
     notifyChanged();
   } catch (error) {
     console.warn("tc-books: failed to persist receipt drafts", error);
-  }
-}
-
-function persistIssuedReceipts(bookId: string, receipts: IssuedReceipt[]): void {
-  try {
-    const before = readIssuedReceiptsRaw(bookId);
-    withStorageRollback([issuedReceiptsKey(bookId)], () => {
-      localStorage.setItem(issuedReceiptsKey(bookId), JSON.stringify({ v: 1, receipts }));
-      recordChanges("receipt", bookId, before.map(value => ({ id: value.id, value })), receipts.map(value => ({ id: value.id, value })));
-    });
-    notifyChanged();
-  } catch (error) {
-    console.warn("tc-books: failed to persist issued receipts", error);
   }
 }
 
@@ -851,46 +924,83 @@ export async function deleteReceiptDraft(id: string): Promise<void> {
   persistDrafts(bookId, existing.filter((d) => d.id !== id));
 }
 
-function sortIssuedReceiptsByIssueNoDesc(receipts: IssuedReceipt[]): IssuedReceipt[] {
-  return [...receipts].sort((a, b) => b.issueNo - a.issueNo);
+/** Receipts in the format from before the receipt log. Kept so that nothing is lost; read through loadReceiptEvents. */
+export function loadLegacyReceipts(bookId = getActiveBookId()): IssuedReceipt[] {
+  return readIssuedReceiptsRaw(bookId);
 }
 
-/** アクティブ帳簿、issueNo降順 */
-export function loadIssuedReceipts(): IssuedReceipt[] {
-  return sortIssuedReceiptsByIssueNoDesc(readIssuedReceiptsRaw(getActiveBookId()));
-}
-
-/** id一致で置換、なければ追加 */
-export function upsertIssuedReceipt(receipt: IssuedReceipt): void {
-  const bookId = getActiveBookId();
-  const existing = readIssuedReceiptsRaw(bookId);
-  const idx = existing.findIndex((r) => r.id === receipt.id);
-  if (idx >= 0) {
-    existing[idx] = receipt;
-  } else {
-    existing.push(receipt);
+/**
+ * The receipt log of a book. Receipts in the old format, also ones that arrive
+ * later from a device with an older version, are imported on the way.
+ */
+export function loadReceiptEvents(bookId = getActiveBookId()): ReceiptEvent[] {
+  const { events } = readReceiptEventsRaw(bookId);
+  const known = new Set(events.map(event => event.id));
+  const imports = readIssuedReceiptsRaw(bookId).map(importEvent).filter(event => !known.has(event.id));
+  if (!imports.length) return events;
+  try {
+    withStorageRollback([receiptEventsKey(bookId), receiptDeviceKey(bookId)], () => writeReceiptEvents(bookId, imports));
+  } catch (error) {
+    // The originals are still in the old format.
+    console.warn("tc-books: failed to import issued receipts", error);
   }
-  persistIssuedReceipts(bookId, existing);
+  return mergeEvents(events, imports);
 }
 
-/** 紐づく仕訳は消さない (呼び出し側の責務でもない) */
-export function deleteIssuedReceipt(id: string): void {
-  const bookId = getActiveBookId();
-  const existing = readIssuedReceiptsRaw(bookId);
-  persistIssuedReceipts(bookId, existing.filter((r) => r.id !== id));
+/** What verifyReceiptLog needs besides the events: damaged records, and the heads this device remembers. */
+export function receiptLogEvidence(bookId = getActiveBookId()): { damaged: number; heads: ReceiptHeads } {
+  return { damaged: readReceiptEventsRaw(bookId).damaged.length, heads: readReceiptDevice(bookId).heads };
 }
 
-/** max(issueNo)+1、1件もなければ1 */
-export function nextReceiptIssueNo(): number {
-  return readIssuedReceiptsRaw(getActiveBookId()).reduce((max, receipt) => Math.max(max, receipt.issueNo), 0) + 1;
+function sharesPrefix(events: ReceiptEvent[], log: string): boolean {
+  return events.some(event => event.log !== log && logPrefix(event.log) === logPrefix(log));
 }
 
-export function reissueConflictingReceipt(id: string): void {
-  const bookId = getActiveBookId();
-  const receipts = readIssuedReceiptsRaw(bookId);
-  if (receiptNumberConflicts(receipts).get(id) !== "later") return;
-  const issueNo = nextReceiptIssueNo();
-  persistIssuedReceipts(bookId, receipts.map(receipt => receipt.id === id ? { ...receipt, issueNo } : receipt));
+/**
+ * The log this device should append to. It starts a new one when continuing the old one could write a position
+ * twice: after a copied browser profile, after the log's end was lost, or when another log uses the same number prefix.
+ * A log also keeps one signer, so that a removed or replaced signature stands out. When `did` differs (null: signing is
+ * not possible now), a new log is started.
+ */
+export function ownReceiptLog(bookId: string, events: ReceiptEvent[], did: string | null): string {
+  const { log, heads } = readReceiptDevice(bookId);
+  if (!log || isForked(events, log) || (heads[log]?.[0] ?? 0) > (logHeads(events)[log]?.[0] ?? 0) ||
+    sharesPrefix(events, log) || events.some(event => event.log === log && event.seal && event.seal.did !== did)) return newLogId(events);
+  return log;
+}
+
+/**
+ * Appends an event together with its journal entries, all or nothing. Returns false when the log has moved on since
+ * `event` was prepared, or its number prefix was taken by a log that arrived meanwhile; prepare it again then. Throws when it cannot be saved.
+ */
+export function appendReceiptEvent(bookId: string, event: ReceiptEvent, entries: JournalEntry[] = []): boolean {
+  if (!ensureRegistry().books.some(book => book.id === bookId)) throw new Error("The book no longer exists");
+  if (!parseReceiptEvent(event)) throw new Error("Invalid receipt event");
+  const events = loadReceiptEvents(bookId);
+  const head = logHeads(events)[event.log];
+  if (event.seq !== (head?.[0] ?? 0) + 1 || event.prev !== (head?.[1] ?? null) || event.type === "issue" && sharesPrefix(events, event.log)) return false;
+  withStorageRollback([receiptEventsKey(bookId), receiptDeviceKey(bookId), entriesKey(bookId)], () => {
+    putReceiptEntries(bookId, entries);
+    writeReceiptEvents(bookId, [event], event.log);
+  });
+  notifyChanged();
+  void requestPersistentStorage();
+  return true;
+}
+
+function putReceiptEntries(bookId: string, entries: JournalEntry[]): void {
+  if (!entries.length) return;
+  const before = readEntriesRaw(bookId);
+  const next = [...new Map([...before, ...entries].map(entry => [entry.id, entry])).values()];
+  localStorage.setItem(entriesKey(bookId), JSON.stringify({ v: 1, entries: next }));
+  recordChanges("entry", bookId, before.map(value => ({ id: value.id, value })), next.map(value => ({ id: value.id, value })));
+}
+
+/** Puts back the entries that journalProblems (receiptLog.ts) found missing or changed. */
+export function restoreReceiptEntries(entries: JournalEntry[], bookId = getActiveBookId()): void {
+  const updatedAt = nowIso();
+  withStorageRollback([entriesKey(bookId)], () => putReceiptEntries(bookId, entries.map(entry => ({ ...entry, updatedAt }))));
+  notifyChanged();
 }
 
 /** 保存が無ければ "" */
@@ -914,6 +1024,7 @@ export function subscribeBooks(cb: () => void): () => void {
       event.key.startsWith(LEGACY_DRAFTS_KEY) ||
       event.key.startsWith(VAULT_PART_PREFIX) ||
       event.key.startsWith(ISSUED_RECEIPTS_KEY) ||
+      event.key.startsWith(RECEIPT_EVENTS_KEY) ||
       event.key.startsWith(RECEIPT_ISSUER_KEY)
     ) {
       cb();
@@ -1120,9 +1231,13 @@ export function updateBookKind(id: string, kind: BookKind): void {
 }
 
 /**
- * 帳簿を削除する。最後の1冊は削除拒否 (no-op + console.warn)。
+ * 帳簿を削除する。最後の1冊と、発行済み領収書のある帳簿は削除拒否 (no-op + console.warn)。
  * アクティブ帳簿を削除した場合は残りの先頭をアクティブにする。
  */
+export function hasIssuedReceipts(id: string): boolean {
+  return loadReceiptEvents(id).length > 0 || readReceiptEventsRaw(id).damaged.length > 0;
+}
+
 export function deleteBook(id: string): void {
   const registry = ensureRegistry();
   if (registry.books.length <= 1) {
@@ -1131,6 +1246,10 @@ export function deleteBook(id: string): void {
   }
   const books = registry.books.filter((b) => b.id !== id);
   if (books.length === registry.books.length) return; // unknown id: no-op
+  if (hasIssuedReceipts(id)) {
+    console.warn("tc-books: refusing to delete a book with issued receipts");
+    return;
+  }
   const book = registry.books.find(b => b.id === id)!;
   const roomId = book.roomId;
   if (readIndexMetadata().scopes.find(s => s.roomId === roomId)?.pendingMigration) return;
@@ -1139,11 +1258,10 @@ export function deleteBook(id: string): void {
   const oldEntries = readEntriesRaw(id);
   const oldAccounts = readAccountsRaw(id);
   const oldDrafts = readDraftsRawSync(id);
-  const oldReceipts = readIssuedReceiptsRaw(id);
   const oldIssuer = safeGetItem(receiptIssuerKey(id)) === null ? [] : [{ id: "issuer", value: readReceiptIssuerNameRaw(id) }];
   try {
     const historyKey = mcpHistoryKey(book);
-    const keys = [BOOKS_KEY, INDEX_META_KEY, entriesKey(id), accountsKey(id), draftsKey(id), issuedReceiptsKey(id), receiptIssuerKey(id), historyKey];
+    const keys = [BOOKS_KEY, INDEX_META_KEY, entriesKey(id), accountsKey(id), draftsKey(id), receiptIssuerKey(id), historyKey];
     withStorageRollback(keys, () => {
       if (!persistRegistry({ v: 1, books, activeBookId })) throw new Error("Failed to update books registry");
       const deletion = readMetadata().records.find(r => r.kind === "book" && r.id === id && r.deleted)!;
@@ -1154,12 +1272,10 @@ export function deleteBook(id: string): void {
       localStorage.removeItem(historyKey);
       localStorage.removeItem(accountsKey(id));
       localStorage.removeItem(draftsKey(id));
-      localStorage.removeItem(issuedReceiptsKey(id));
       localStorage.removeItem(receiptIssuerKey(id));
       recordChanges("entry", id, oldEntries.map(value => ({ id: value.id, value })), []);
       recordChanges("account", id, oldAccounts.map(value => ({ id: value.id, value })), []);
       recordChanges("draft", id, oldDrafts.map(value => ({ id: value.id, value })), []);
-      recordChanges("receipt", id, oldReceipts.map(value => ({ id: value.id, value })), []);
       recordChanges("issuer", id, oldIssuer, []);
     });
     notifyChanged();
@@ -1177,6 +1293,7 @@ export function loadMultiBookBundle(): MultiBookBundle {
       book: { id, name, kind, createdAt },
       entries: sortEntries(readEntriesRaw(id)),
       customAccounts: readAccountsRaw(id),
+      ...(hasIssuedReceipts(id) ? { receiptEvents: loadReceiptEvents(id) } : {}),
     })),
     exportedAt: new Date().toISOString(),
   };
@@ -1189,6 +1306,7 @@ export interface ImportResult {
   entriesUpdated: number;
   entriesSkipped: number;
   accountsChanged: number;
+  receiptEventsAdded: number;
 }
 
 const IMPORT_IDS_KEY = "tc-books:import-ids-v1";
@@ -1221,7 +1339,7 @@ function writeImportIds(ids: Record<string, string>): void {
  */
 export function importMultiBookBundle(raw: unknown): ImportResult {
   const parsedBooks = parseBundle(raw);
-  const result: ImportResult = { booksCreated: 0, booksMerged: 0, entriesAdded: 0, entriesUpdated: 0, entriesSkipped: 0, accountsChanged: 0 };
+  const result: ImportResult = { booksCreated: 0, booksMerged: 0, entriesAdded: 0, entriesUpdated: 0, entriesSkipped: 0, accountsChanged: 0, receiptEventsAdded: 0 };
   const importIds = readImportIds();
   let idsChanged = false;
   for (const parsed of parsedBooks) {
@@ -1240,7 +1358,23 @@ export function importMultiBookBundle(raw: unknown): ImportResult {
       importIds[parsed.book.id] = local.id;
       idsChanged = true;
     }
-    const merged = mergeBook(local.kind, { entries: readEntriesRaw(local.id), customAccounts: readAccountsRaw(local.id) }, parsed);
+    if (parsed.receiptEvents?.length) {
+      const known = new Set(loadReceiptEvents(local.id).map(event => event.id));
+      const added = parsed.receiptEvents.filter(event => !known.has(event.id));
+      if (added.length || readReceiptEventsRaw(local.id).damaged.length) {
+        const bookId = local.id;
+        withStorageRollback([receiptEventsKey(bookId), receiptDeviceKey(bookId)], () => writeReceiptEvents(bookId, added));
+        notifyChanged();
+      }
+      result.receiptEventsAdded += added.length;
+    }
+    const linked = linkedEntries(loadReceiptEvents(local.id));
+    const before = readEntriesRaw(local.id);
+    // A backup must not rewrite the entry of a receipt either.
+    const own = new Map(before.filter(entry => linked.has(entry.id)).map(entry => [entry.id, entry]));
+    const entries = parsed.entries.filter(entry => !own.has(entry.id) || sameTransaction(own.get(entry.id)!, entry));
+    result.entriesSkipped += parsed.entries.length - entries.length;
+    const merged = mergeBook(local.kind, { entries: before, customAccounts: readAccountsRaw(local.id) }, { ...parsed, entries });
     if (merged.accountsChanged > 0) persistAccounts(local.id, merged.customAccounts);
     if (merged.entriesAdded + merged.entriesUpdated > 0 && !persistEntries(local.id, merged.entries)) {
       if (idsChanged) writeImportIds(importIds);
@@ -1260,6 +1394,7 @@ export interface VaultStoreBook {
   entries: JournalEntry[];
   accounts: Account[];
   receipts: IssuedReceipt[];
+  receiptEvents: ReceiptEvent[];
   issuer: string | null;
   drafts: VaultStoreDraft[];
 }
@@ -1283,7 +1418,7 @@ export function initializeIndexMigration(): void {
   const rotating = new Set(meta.pendingRotations?.map(edge => edge.newRoomId));
   for (const book of books) {
     if (rotating.has(book.roomId)) continue;
-    const keys = [entriesKey(book.id), accountsKey(book.id), draftsKey(book.id), issuedReceiptsKey(book.id), receiptIssuerKey(book.id)];
+    const keys = [entriesKey(book.id), accountsKey(book.id), draftsKey(book.id), issuedReceiptsKey(book.id), receiptEventsKey(book.id), receiptIssuerKey(book.id)];
     if (withChildren.has(book.id) || keys.some(key => localStorage.getItem(key) !== null)) {
       beginMigration(scopeInfo(meta, book.roomId));
     }
@@ -1306,6 +1441,7 @@ export async function readVaultStore(extraBookIds: string[], scopeBookId?: strin
     entries: readEntriesRaw(bookId),
     accounts: readAccountsRaw(bookId),
     receipts: readIssuedReceiptsRaw(bookId),
+    receiptEvents: loadReceiptEvents(bookId),
     issuer: safeGetItem(receiptIssuerKey(bookId)) === null ? null : readReceiptIssuerNameRaw(bookId),
     drafts: readDraftsRawSync(bookId),
   }));
@@ -1374,6 +1510,11 @@ export function draftCidsForBook(bookId: string): Map<string, string> {
     if (!draft.imagePart) continue;
     const cid = draft.imageCid ?? safeGetItem(VAULT_PART_PREFIX + draft.imagePart);
     if (cid) cids.set(draft.imagePart, cid);
+  }
+  for (const event of readReceiptEventsRaw(bookId).events) {
+    const part = event.type === "issue" ? event.original?.imagePart : undefined;
+    const cid = part && safeGetItem(VAULT_PART_PREFIX + part);
+    if (cid) cids.set(part, cid);
   }
   return cids;
 }
@@ -1463,7 +1604,10 @@ export async function prepareVaultStore(
       const delta = (key: string, value: string | null) => (value?.length ?? 0) - (safeGetItem(key)?.length ?? 0);
       return delta(b, bv) - delta(a, av);
     });
-    withStorageRollback(order.map(([key]) => key), () => {
+    // The receipt log only grows, so it is written apart from the collections that are replaced.
+    const logs = ids.filter(id => byId.get(id)?.receiptEvents.length);
+    withStorageRollback([...order.map(([key]) => key), ...logs.flatMap(id => [receiptEventsKey(id), receiptDeviceKey(id)])], () => {
+      for (const id of logs) writeReceiptEvents(id, byId.get(id)!.receiptEvents);
       for (const [key, planned] of order) {
         // Each collection's revision check and write share one synchronous block.
         const metadata = readMetadata().records;

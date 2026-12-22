@@ -22,7 +22,8 @@ import { BooksAiSettings } from "../components/BooksAiSettings";
 import { BooksMcpSettings } from "../components/BooksMcpSettings";
 import { JoinLedgerForm, LedgerSharing } from "../components/LedgerSharing";
 import { AI_MESSAGES } from "../lib/llmMessages";
-import { createBook, deleteBook, getActiveBookId, importMultiBookBundle, JOINED_BOOK_EPOCH, loadBooks, loadMultiBookBundle, renameBook, setActiveBook, subscribeBooks, updateBookKind } from "../lib/store";
+import { RECEIPT_MESSAGES } from "../lib/receiptMessages";
+import { createBook, deleteBook, getActiveBookId, hasIssuedReceipts, importMultiBookBundle, JOINED_BOOK_EPOCH, loadBooks, loadMultiBookBundle, renameBook, setActiveBook, subscribeBooks, updateBookKind } from "../lib/store";
 import type { Book, BookKind } from "../types";
 import { BOOK_KIND_ORDER } from "../components/BookSwitcher";
 import { VaultPanel } from "@tik-choco/mistvault/preact";
@@ -189,6 +190,10 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
 
   function handleDeleteBook(book: Book) {
     if (books.length <= 1 || !ledgers.canRemove(book.roomId)) return;
+    if (hasIssuedReceipts(book.id)) {
+      alert(RECEIPT_MESSAGES[appLocale].bookLocked);
+      return;
+    }
     const ok = confirm(copy.deleteBook.replace("{name}", () => book.name));
     if (!ok) return;
     if (editingBookId === book.id) cancelRenameBook();

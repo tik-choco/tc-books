@@ -215,3 +215,33 @@ it.each([
     document.documentElement.lang = previousLang;
   }
 });
+
+it("opens receipt verification from the location hash and returns to the receipts list on close", async () => {
+  const root = document.createElement("div");
+  const previousLang = document.documentElement.lang;
+  const previousUrl = window.location.href;
+  document.body.append(root);
+
+  try {
+    localStorage.clear();
+    markOnboardingDone();
+    setLocale("en");
+    window.history.replaceState(null, "", "#/verify/dummy-unreadable-code");
+    await act(async () => render(<App />, root));
+    const dialog = root.querySelector('[role="dialog"]');
+    expect(dialog?.getAttribute("aria-label")).toBe("Check a receipt");
+    expect(dialog?.querySelector("input")?.value).toBe("dummy-unreadable-code");
+    await vi.waitFor(() => expect(dialog?.querySelector('[role="alert"]')?.textContent).toBe("This verification code cannot be read."));
+
+    act(() => dialog!.querySelector<HTMLButtonElement>(".rv-close")!.click());
+    expect(window.location.hash).toBe("#/receipts");
+    expect(root.querySelector('[role="dialog"]')).toBeNull();
+    expect(root.querySelector(".rv-view")).not.toBeNull();
+  } finally {
+    act(() => render(null, root));
+    root.remove();
+    localStorage.clear();
+    window.history.replaceState(null, "", previousUrl);
+    document.documentElement.lang = previousLang;
+  }
+});

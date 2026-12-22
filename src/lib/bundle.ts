@@ -12,6 +12,7 @@
 import type { Account, AccountType, BookBackup, BookKind, JournalEntry, JournalLine, MultiBookBundle } from "../types";
 import { findAccount } from "./chart";
 import { validateEntry } from "./journalCore";
+import { parseReceiptEvent, type ReceiptEvent } from "./receiptLog";
 
 export const BOOK_KINDS: BookKind[] = ["household", "circle", "business"];
 const ACCOUNT_TYPES: AccountType[] = ["asset", "liability", "equity", "revenue", "expense"];
@@ -70,14 +71,17 @@ export interface ParsedBook extends BookBackup {
   unreadable: number;
 }
 
-function parseBookData(book: BookBackup["book"], entries: unknown, accounts: unknown): ParsedBook {
+function parseBookData(book: BookBackup["book"], entries: unknown, accounts: unknown, receiptEvents?: unknown): ParsedBook {
   const rawEntries = Array.isArray(entries) ? entries : [];
   const parsed = rawEntries.map(parseEntry).filter((entry): entry is JournalEntry => entry !== null);
+  const rawEvents = Array.isArray(receiptEvents) ? receiptEvents : [];
+  const events = rawEvents.map(parseReceiptEvent).filter((event): event is ReceiptEvent => event !== null);
   return {
     book,
     entries: parsed,
     customAccounts: (Array.isArray(accounts) ? accounts : []).map(parseAccount).filter((account): account is Account => account !== null),
-    unreadable: rawEntries.length - parsed.length,
+    unreadable: rawEntries.length - parsed.length + rawEvents.length - events.length,
+    ...(events.length ? { receiptEvents: events } : {}),
   };
 }
 
@@ -101,7 +105,7 @@ export function parseBundle(raw: unknown): ParsedBook[] {
         name: typeof name === "string" && name.trim() ? name : id,
         kind: BOOK_KINDS.includes(kind as BookKind) ? kind as BookKind : "household",
         createdAt: typeof createdAt === "string" ? createdAt : new Date().toISOString(),
-      }, item.entries, item.customAccounts));
+      }, item.entries, item.customAccounts, item.receiptEvents));
     }
     return books;
   }
@@ -170,10 +174,11 @@ export function sortEntries(entries: JournalEntry[]): JournalEntry[] {
 export function makeBundle(books: BookBackup[]): MultiBookBundle {
   return {
     v: 2,
-    books: books.map(({ book: { id, name, kind, createdAt }, entries, customAccounts }) => ({
+    books: books.map(({ book: { id, name, kind, createdAt }, entries, customAccounts, receiptEvents }) => ({
       book: { id, name, kind, createdAt },
       entries: sortEntries(entries),
       customAccounts,
+      ...(receiptEvents?.length ? { receiptEvents } : {}),
     })),
     exportedAt: new Date().toISOString(),
   };

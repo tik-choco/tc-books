@@ -4,6 +4,8 @@
 // Money is always an integer amount of yen. Dates are "YYYY-MM-DD" strings,
 // months are "YYYY-MM", timestamps are ISO 8601.
 
+import type { ReceiptEvent } from "./lib/receiptLog";
+
 export type MainTab = "home" | "journal" | "ledger" | "reports" | "receipts" | "settings";
 
 /** 勘定科目の5分類。正残高: asset/expense=借方, liability/equity/revenue=貸方 */
@@ -76,6 +78,8 @@ export interface BookBackup {
   book: Omit<Book, "roomId" | "shared">;
   entries: JournalEntry[];
   customAccounts: Account[];
+  /** 領収書の履歴。旧版の書き出しには無く、旧版はこの項目を読み飛ばす */
+  receiptEvents?: ReceiptEvent[];
 }
 
 /** バックアップ/エクスポートに使う全帳簿分のバンドル */

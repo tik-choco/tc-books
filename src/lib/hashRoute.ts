@@ -4,6 +4,7 @@
 //
 // Recognized shapes:
 //   #/home  #/journal  #/ledger  #/reports  #/receipts  #/settings
+//   #/verify/<code>  (the QR code on a receipt)
 //   #book=<roomId>
 import type { MainTab } from "../types";
 import { validBookRoom } from "./bookRoom";
@@ -14,6 +15,8 @@ type ScopeSetting = Pick<ScopeConfig, "mode" | "room">;
 export interface HashState {
   tab: MainTab | null;
   book?: string;
+  /** Verification code of a receipt */
+  verify?: string;
   vaultSetting?: ScopeSetting;
 }
 
@@ -44,6 +47,7 @@ export function parseHash(hash: string): HashState {
   const parts = body.slice(1).split("/").filter((p) => p.length > 0);
   if (parts.length === 0) return EMPTY_STATE;
   const [tabPart] = parts;
+  if (tabPart === "verify") return { tab: "receipts", verify: parts.slice(1).join("/") };
   return isMainTab(tabPart) ? { tab: tabPart } : EMPTY_STATE;
 }
 

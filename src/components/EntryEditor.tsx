@@ -8,7 +8,8 @@ import type { Account, AccountType, JournalEntry, JournalLine } from "../types";
 import { accountDisplayName, activeAccounts } from "../lib/accounts";
 import { useLocale } from "../lib/locale";
 import { newEntryId, nowIso, todayYmd, validateEntry } from "../lib/journal";
-import { upsertEntry } from "../lib/store";
+import { fill, RECEIPT_MESSAGES } from "../lib/receiptMessages";
+import { receiptNoOfEntry, upsertEntry } from "../lib/store";
 import { suggestEntry } from "../lib/suggest";
 import "../styles/journal.css";
 
@@ -179,7 +180,11 @@ export function EntryEditor(props: {
       return;
     }
 
-    upsertEntry(candidate);
+    if (!upsertEntry(candidate)) {
+      const no = receiptNoOfEntry(candidate.id);
+      setErrors([no === null ? "仕訳を保存できませんでした" : fill(RECEIPT_MESSAGES[locale].entryLocked, { no })]);
+      return;
+    }
     onClose();
   }
 

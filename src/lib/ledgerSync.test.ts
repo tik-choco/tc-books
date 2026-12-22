@@ -1,3 +1,5 @@
+import { deleteLegacyReceipt, putLegacyReceipt } from "../testing/legacyReceipts";
+import { eventKey, FIRST_LOG, issueEvent, journalChoice, receiptInput, renderDummyReceipt } from "../testing/receiptFixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, IssuedReceipt, JournalEntry, ReceiptDraft } from "../types";
 
@@ -14,6 +16,11 @@ vi.mock("./mistClient", () => ({
   },
 }));
 
+vi.mock("./receiptSigning", () => ({ receiptSigner: async () => null }));
+
+import { journalProblems, logPrefix, receiptStates, reversalId, verifyReceiptLog } from "./receiptLog";
+import { issueReceipt, voidReceipt } from "./receipts";
+import { readPart } from "./vault/parts";
 import { bookInviteUrl, parseHash } from "./hashRoute";
 import { LedgerRoomSync, MAX_LEDGER_MESSAGE_BYTES } from "./ledgerSync";
 import * as store from "./store";
@@ -131,7 +138,7 @@ describe("ledger realtime sync", () => {
     await left.use(async () => {
       store.upsertEntry(entry("journal"));
       store.upsertCustomAccount(account());
-      store.upsertIssuedReceipt(receipt());
+      putLegacyReceipt(receipt());
       store.saveReceiptIssuerName("Club");
       await store.upsertReceiptDraft(draft);
     });
@@ -140,7 +147,7 @@ describe("ledger realtime sync", () => {
       expect(store.getActiveBook()).toMatchObject({ id: joined.id, roomId: book.roomId, name: "Club ledger", kind: "circle", shared: true });
       expect(store.loadEntries()).toEqual([entry("journal")]);
       expect(store.loadCustomAccounts()).toEqual([account()]);
-      expect(store.loadIssuedReceipts()).toEqual([receipt()]);
+      expect(store.loadLegacyReceipts()).toEqual([receipt()]);
       expect(store.loadReceiptIssuerName()).toBe("Club");
       expect(await store.loadReceiptDrafts()).toEqual([draft]);
       store.setActiveBook(privateBook.id);
@@ -149,7 +156,7 @@ describe("ledger realtime sync", () => {
       expect(store.loadBooks()).toHaveLength(2);
       store.upsertEntry(entry("journal", "Edited on receiver"));
       store.upsertCustomAccount(account("Edited account"));
-      store.upsertIssuedReceipt(receipt("Edited receipt"));
+      putLegacyReceipt(receipt("Edited receipt"));
       store.renameBook(joined.id, "Renamed club");
     });
     await flush();
@@ -157,14 +164,14 @@ describe("ledger realtime sync", () => {
       expect(store.getActiveBook().name).toBe("Renamed club");
       expect(store.loadEntries()).toEqual([entry("journal", "Edited on receiver")]);
       expect(store.loadCustomAccounts()).toEqual([account("Edited account")]);
-      expect(store.loadIssuedReceipts()).toEqual([receipt("Edited receipt")]);
+      expect(store.loadLegacyReceipts()).toEqual([receipt("Edited receipt")]);
     });
     const dirty = vi.fn();
     const unsubscribe = left.use(() => store.subscribeVaultChanges(dirty));
     await right.use(async () => {
       store.deleteEntry("journal");
       store.deleteCustomAccount("custom");
-      store.deleteIssuedReceipt("receipt");
+      deleteLegacyReceipt("receipt");
       await store.deleteReceiptDraft("draft");
     });
     dirty.mockClear();
@@ -174,7 +181,7 @@ describe("ledger realtime sync", () => {
     await left.use(async () => {
       expect(store.loadEntries()).toEqual([]);
       expect(store.loadCustomAccounts()).toEqual([]);
-      expect(store.loadIssuedReceipts()).toEqual([]);
+      expect(store.loadLegacyReceipts()).toEqual([]);
       expect(await store.loadReceiptDrafts()).toEqual([]);
     });
     expect(sent.some(frame => new TextDecoder().decode(frame.bytes).includes("imagePart"))).toBe(true);
@@ -207,6 +214,171 @@ describe("ledger realtime sync", () => {
     sent.length = 0;
     await connect();
     expect(sent.every(frame => JSON.parse(new TextDecoder().decode(frame.bytes)).channel === "hello")).toBe(true);
+  });
+
+  it("assigns distinct prefixes to receipts issued independently while offline", async () => {
+    const { left, right, connect } = twoPeers();
+    const a = await left.use(() => issueReceipt(left.bookId, { input: receiptInput() }, renderDummyReceipt));
+    const b = await right.use(() => issueReceipt(right.bookId, { input: receiptInput() }, renderDummyReceipt));
+    expect(logPrefix(a.log)).not.toBe(logPrefix(b.log));
+    expect(a.receipt.no).toBe(`${logPrefix(a.log)}-0001`);
+    expect(b.receipt.no).toBe(`${logPrefix(b.log)}-0001`);
+    await connect();
+    for (const peer of [left, right]) {
+      const states = peer.use(() => receiptStates(store.loadReceiptEvents(peer.bookId)));
+      expect(states.map(state => state.receipt.no).sort()).toEqual([a.receipt.no, b.receipt.no].sort());
+      expect(states.every(state => state.numberConflict === undefined)).toBe(true);
+    }
+  });
+
+  it("reselects the receipt number when a prefix collision arrives during rendering", async () => {
+    const { left, right } = twoPeers();
+    const otherLog = FIRST_LOG.slice(0, -1) + "2";
+    const local = issueEvent();
+    const remote = issueEvent([], { payerName: "Other dummy payer" }, otherLog);
+    const remoteNext = issueEvent([remote], {}, otherLog);
+    expect(logPrefix(remote.log)).toBe(logPrefix(local.log));
+    left.use(() => expect(store.appendReceiptEvent(left.bookId, local)).toBe(true));
+    const snapshot = await right.use(async () => {
+      for (const event of [remote, remoteNext]) expect(store.appendReceiptEvent(right.bookId, event)).toBe(true);
+      return right.db.snapshot();
+    });
+    const render = vi.fn(renderDummyReceipt).mockImplementationOnce(async (receipt, url) => {
+      expect(receipt.no).toBe(remoteNext.receipt.no);
+      await left.db.apply(snapshot);
+      return renderDummyReceipt(receipt, url);
+    });
+
+    const issued = await left.use(() => issueReceipt(left.bookId, { input: receiptInput() }, render));
+
+    expect(issued.receipt.no).not.toBe(remoteNext.receipt.no);
+    expect(issued.log).not.toBe(local.log);
+    expect(issued.receipt.no).toBe(`${logPrefix(issued.log)}-0001`);
+    expect(render.mock.calls.map(([receipt]) => receipt.no)).toEqual([remoteNext.receipt.no, issued.receipt.no]);
+  });
+
+  it("sends receipt events in separate record messages and delivers the original image CID", async () => {
+    const { left, right, connect, sent } = twoPeers();
+    const event = await left.use(async () => {
+      store.upsertEntry(entry("ordinary-journal"));
+      return issueReceipt(left.bookId, { input: receiptInput() }, renderDummyReceipt);
+    });
+    await connect();
+    const batches: { items: [{ kind: string }, string?][] }[] = sent.filter(frame => frame.from === left.id)
+      .map(frame => JSON.parse(new TextDecoder().decode(frame.bytes)))
+      .filter(frame => frame.channel === "records" && Array.isArray(frame.items));
+    const receipts = batches.filter(frame => frame.items.some(([record]) => record.kind === "receiptEvent"));
+    expect(receipts.length).toBeGreaterThan(0);
+    for (const frame of receipts) {
+      expect(frame.items).toEqual([[expect.objectContaining({ kind: "receiptEvent", id: event.id }), expect.any(String)]]);
+    }
+    expect(batches.some(frame => frame.items.some(([record]) => record.kind === "entry"))).toBe(true);
+    await right.use(async () => {
+      expect(store.loadReceiptEvents(right.bookId)).toEqual([event]);
+      expect(store.loadEntries(right.bookId)).toEqual([entry("ordinary-journal")]);
+      expect(await readPart(event.original.imagePart)).toEqual(new TextEncoder().encode(event.receipt.no));
+    });
+  });
+
+  it("deduplicates the reversing entry when two peers void the same receipt offline", async () => {
+    const { left, right, connect, disconnect } = twoPeers();
+    const issued = await left.use(() => issueReceipt(left.bookId, { input: receiptInput(), journal: journalChoice }, renderDummyReceipt));
+    await connect();
+    disconnect();
+    const leftVoid = await left.use(() => voidReceipt(left.bookId, { receiptId: issued.receipt.id, reason: "Dummy left refund", date: "2026-11-20" }));
+    const rightVoid = await right.use(() => voidReceipt(right.bookId, { receiptId: issued.receipt.id, reason: "Dummy right refund", date: "2026-11-21" }));
+    expect(leftVoid.id).not.toBe(rightVoid.id);
+    await connect();
+    for (const peer of [left, right]) {
+      peer.use(() => {
+        const [state] = receiptStates(store.loadReceiptEvents(peer.bookId));
+        expect(state).toMatchObject({ status: "void", history: expect.arrayContaining([issued, leftVoid, rightVoid]) });
+        expect(state.history).toHaveLength(3);
+        expect(state.conflict).toBeUndefined();
+        expect(store.loadEntries(peer.bookId).map(item => item.id).sort()).toEqual([issued.entry!.id, reversalId(issued.entry!.id)].sort());
+      });
+    }
+  });
+
+  it.each(["void", "correct"] as const)("resolves an offline correction versus %s when the extra receipt is voided", async otherAction => {
+    const { left, right, connect, disconnect, flush } = twoPeers();
+    const issued = await left.use(() => issueReceipt(left.bookId, { input: receiptInput() }, renderDummyReceipt));
+    const target = issued.receipt.id;
+    await connect();
+    disconnect();
+    const corrected = await left.use(() => issueReceipt(left.bookId, {
+      input: receiptInput({ amount: 6000 }), replaces: { id: target, type: "correct", reason: "Dummy amount edit" },
+    }, renderDummyReceipt));
+    const other = await right.use(() => otherAction === "void"
+      ? voidReceipt(right.bookId, { receiptId: target, reason: "Dummy refund" })
+      : issueReceipt(right.bookId, {
+        input: receiptInput({ amount: 7000 }), replaces: { id: target, type: "correct", reason: "Dummy second edit" },
+      }, renderDummyReceipt));
+    await connect();
+    const state = (peer: typeof left, id: string) => peer.use(() =>
+      receiptStates(store.loadReceiptEvents(peer.bookId)).find(item => item.receipt.id === id)!);
+    expect(state(left, target).conflict).toBe(true);
+    expect(state(right, target).conflict).toBe(true);
+    await left.use(() => voidReceipt(left.bookId, { receiptId: corrected.receipt.id, reason: "Dummy conflict resolution" }));
+    await flush();
+    for (const peer of [left, right]) {
+      expect(state(peer, target).conflict).toBeUndefined();
+      expect(state(peer, corrected.receipt.id).status).toBe("void");
+      if (other.type === "issue") {
+        expect(state(peer, target).replacedBy).toBe(other.receipt.id);
+        expect(state(peer, other.receipt.id).status).toBe("active");
+      }
+    }
+  });
+
+  it("keeps the shared journal entry effective when voiding a competing correction", async () => {
+    const { left, right, connect, disconnect, flush } = twoPeers();
+    const original = await left.use(() => issueReceipt(left.bookId, { input: receiptInput(), journal: journalChoice }, renderDummyReceipt));
+    await connect();
+    disconnect();
+    const correct = (peer: typeof left, note: string) => peer.use(() => issueReceipt(peer.bookId, {
+      input: receiptInput({ note }), journal: journalChoice,
+      replaces: { type: "correct", id: original.receipt.id, reason: "Dummy note correction" },
+    }, renderDummyReceipt));
+    const a = await correct(left, "Dummy replacement A");
+    const b = await correct(right, "Dummy replacement B");
+    expect(a.entry?.id).toBe(original.entry!.id);
+    expect(b.entry?.id).toBe(original.entry!.id);
+    await connect();
+    await left.use(() => voidReceipt(left.bookId, { receiptId: a.receipt.id, reason: "Dummy duplicate replacement" }));
+    await flush();
+
+    for (const peer of [left, right]) {
+      peer.use(() => {
+        const events = store.loadReceiptEvents(peer.bookId);
+        const states = receiptStates(events);
+        expect(states.find(state => state.receipt.id === b.receipt.id)?.status).toBe("active");
+        expect(states.find(state => state.receipt.id === original.receipt.id)?.conflict).toBeUndefined();
+        expect(journalProblems(events, store.loadEntries(peer.bookId))).toEqual([]);
+        expect(store.loadEntries(peer.bookId)).toEqual([original.entry]);
+      });
+    }
+  });
+
+  it("repairs a damaged local event from the intact peer record", async () => {
+    const { left, right, connect, disconnect } = twoPeers();
+    const event = await left.use(() => issueReceipt(left.bookId, { input: receiptInput() }, renderDummyReceipt));
+    await connect();
+    disconnect();
+    right.use(() => {
+      localStorage.setItem(eventKey(right.bookId), JSON.stringify({ v: 1, events: [
+        { ...event, receipt: { ...event.receipt, amount: 1 } },
+      ] }));
+      expect(store.receiptLogEvidence(right.bookId).damaged).toBe(1);
+      expect(store.loadReceiptEvents(right.bookId)).toEqual([]);
+    });
+    await connect();
+    await right.use(async () => {
+      const events = store.loadReceiptEvents(right.bookId);
+      expect(events).toEqual([event]);
+      expect((await verifyReceiptLog(events, store.receiptLogEvidence(right.bookId))).problems).toEqual([]);
+      expect(JSON.parse(localStorage.getItem(eventKey(right.bookId))!).events).toEqual([event]);
+    });
   });
 
   it("keeps frames under the limit and reassembles large valid records", async () => {

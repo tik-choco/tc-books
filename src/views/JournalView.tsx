@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { NotebookPen, Pencil, Plus, Search, Trash2 } from "lucide-preact";
 import type { EntrySource, JournalEntry } from "../types";
-import { deleteEntry, loadEntries, subscribeBooks } from "../lib/store";
+import { deleteEntry, loadEntries, receiptNoOfEntry, subscribeBooks } from "../lib/store";
 import { accountById, accountDisplayName } from "../lib/accounts";
 import { todayYmd } from "../lib/journal";
 import { EntryEditor } from "../components/EntryEditor";
@@ -10,6 +10,7 @@ import { FirstTransactionEmptyState } from "../components/FirstTransactionEmptyS
 import { ReceiptImportButton } from "../components/ReceiptImport";
 import { useLocale } from "../lib/locale";
 import { messages } from "../lib/messages";
+import { fill, RECEIPT_MESSAGES } from "../lib/receiptMessages";
 import "../styles/journal.css";
 
 const SOURCE_LABEL: Record<EntrySource, keyof typeof messages.ja> = {
@@ -78,13 +79,21 @@ export function JournalView({ focusEntryId }: { focusEntryId?: string }): JSX.El
     setEditor(null);
   }
 
+  function lockedByReceipt(entry: JournalEntry): boolean {
+    const no = receiptNoOfEntry(entry.id);
+    if (no !== null) alert(fill(RECEIPT_MESSAGES[locale].entryLocked, { no }));
+    return no !== null;
+  }
+
   function handleDeleteRow(entry: JournalEntry) {
+    if (lockedByReceipt(entry)) return;
     const ok = confirm(`${t.confirmDeleteEntry}\n${entry.date} ${entry.description}`);
     if (!ok) return;
     deleteEntry(entry.id);
   }
 
   function handleDeleteFromEditor(entry: JournalEntry) {
+    if (lockedByReceipt(entry)) return;
     const ok = confirm(`${t.confirmDeleteEntry}\n${entry.date} ${entry.description}`);
     if (!ok) return;
     deleteEntry(entry.id);

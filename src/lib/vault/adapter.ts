@@ -8,10 +8,12 @@ import { cachePart, vaultImageParts } from "./parts";
 import type { ImagePart } from "./parts";
 import { dataUrlToBytes } from "../image";
 import { newBookRoom, validBookRoom } from "../bookRoom";
+import { parseReceiptEvent } from "../receiptLog";
+import type { ReceiptEvent } from "../receiptLog";
 
 export type VaultDraft = Omit<ReceiptDraft, "imageDataUrl"> & ImagePart;
 type VaultBook = Omit<Book, "roomId"> & { roomId?: string };
-type VaultValue = VaultBook | JournalEntry | Account | IssuedReceipt | ReceiptDraft | VaultDraft | string;
+type VaultValue = VaultBook | JournalEntry | Account | IssuedReceipt | ReceiptEvent | ReceiptDraft | VaultDraft | string;
 
 export interface VaultRecord extends RecordId {
   updatedAt: number;
@@ -35,7 +37,7 @@ const MAX_RECORDS = 100000;
 const MAX_STATE_BYTES = 120 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_TEXT = 65536;
-const KINDS: RecordKind[] = ["book", "active", "entry", "account", "issuer", "receipt", "draft"];
+const KINDS: RecordKind[] = ["book", "active", "entry", "account", "issuer", "receipt", "receiptEvent", "draft"];
 const encoder = new TextEncoder();
 
 function fail(): never { throw new Error("Invalid books vault state"); }
@@ -189,17 +191,27 @@ function parseState(value: unknown, ceiling: number, clamp = false): VaultState 
     bytes += encoder.encode(JSON.stringify(record)).byteLength;
     if (bytes > MAX_STATE_BYTES) return fail();
   };
-  const records = root.records.map(value => {
+  const records = root.records.flatMap(value => {
     const o = object(value, ["kind", "bookId", "id", "updatedAt", "value"]);
     const key = parseId(o);
+    if (key.kind === "receiptEvent") {
+      // A damaged or forged event is left out rather than failing the whole restore; the log then shows what is missing.
+      const event = parseReceiptEvent(o.value);
+      if (event?.id !== key.id) return [];
+      const record: VaultRecord = { ...key, updatedAt: clampStamp(Date.parse(event.at), ceiling), value: event };
+      add(record);
+      return [record];
+    }
     const record: VaultRecord = { ...key, updatedAt: stamp(o.updatedAt, ceiling, clamp), value: parseValue(key.kind, o.value, key.id, ceiling, clamp) };
     add(record);
-    return record;
+    return [record];
   }).sort(compareIds);
-  const tombstones = root.tombstones.map(value => {
+  const tombstones = root.tombstones.flatMap(value => {
     const record = parseVaultTombstone(value, ceiling, clamp);
+    // Nothing can delete a receipt event.
+    if (record.kind === "receiptEvent") return [];
     add(record);
-    return record;
+    return [record];
   }).sort(compareIds);
   return { v: 1, records, tombstones };
 }
@@ -301,6 +313,7 @@ export async function collectVaultRecords(
       for (const entry of book.entries) add("entry", book.bookId, entry.id, entry, legacyTime(entry.updatedAt));
       for (const account of book.accounts) add("account", book.bookId, account.id, account);
       for (const receipt of book.receipts) add("receipt", book.bookId, receipt.id, receipt, legacyTime(receipt.createdAt));
+      for (const event of book.receiptEvents) records.push({ kind: "receiptEvent", bookId: book.bookId, id: event.id, updatedAt: clampStamp(Date.parse(event.at), MAX_TIME), value: event });
       for (const draft of book.drafts) {
         if ("imageDataUrl" in draft) {
           const { imageDataUrl, ...rest } = draft;
@@ -326,12 +339,12 @@ export function materializeVaultRecords(state: VaultState, local: VaultState): {
   const bookData = (bookId: string) => {
     let data = byId.get(bookId);
     if (!data) {
-      data = { bookId, entries: [], accounts: [], receipts: [], issuer: null, drafts: [] };
+      data = { bookId, entries: [], accounts: [], receipts: [], receiptEvents: [], issuer: null, drafts: [] };
       byId.set(bookId, data);
     }
     return data;
   };
-  const revisions: Revision[] = state.records.map(({ kind, bookId, id, updatedAt }) => ({ kind, bookId, id, updatedAt, deleted: false }));
+  const revisions: Revision[] = state.records.filter(record => record.kind !== "receiptEvent").map(({ kind, bookId, id, updatedAt }) => ({ kind, bookId, id, updatedAt, deleted: false }));
   revisions.push(...state.tombstones.map(({ kind, bookId, id, deletedAt }) => ({ kind, bookId, id, updatedAt: deletedAt, deleted: true })));
   const previousBooks = new Map(local.records.filter(record => record.kind === "book").map(record => [record.id, record.value as VaultBook]));
   for (const record of state.records) {
@@ -350,6 +363,7 @@ export function materializeVaultRecords(state: VaultState, local: VaultState): {
       case "entry": bookData(record.bookId).entries.push(record.value as JournalEntry); break;
       case "account": bookData(record.bookId).accounts.push(record.value as Account); break;
       case "receipt": bookData(record.bookId).receipts.push(record.value as IssuedReceipt); break;
+      case "receiptEvent": bookData(record.bookId).receiptEvents.push(record.value as ReceiptEvent); break;
       case "draft": bookData(record.bookId).drafts.push(record.value as ReceiptDraft | VaultDraft); break;
       case "issuer": bookData(record.bookId).issuer = record.value as string; break;
     }

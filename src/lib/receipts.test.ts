@@ -1,272 +1,160 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { IssuedReceipt, ReceiptIssueInput } from "../types";
+import { putLegacyReceipt } from "../testing/legacyReceipts";
+import { issueEvent, journalChoice, legacyKey, legacyReceipt, receiptInput } from "../testing/receiptFixtures";
 import {
-  buildIssuedReceipt,
-  buildReceiptJournalEntry,
-  formatPayerName,
-  formatReceiptNo,
-  formatYen,
-  newReceiptId,
-  validateReceiptInput,
-} from "./receipts";
+  includedTax, normalizeRegistrationNo, receiptInputErrors, receiptStates, stampDuty, type ReceiptInput,
+} from "./receiptLog";
+import { buildReceiptJournalEntry, formatPayerName, formatReceiptNo, formatYen } from "./receipts";
 import {
-  createBook,
-  deleteBook,
-  deleteIssuedReceipt,
-  loadIssuedReceipts,
-  loadReceiptIssuerName,
-  nextReceiptIssueNo,
-  saveReceiptIssuerName,
-  setActiveBook,
-  upsertIssuedReceipt,
+  createBook, deleteBook, loadReceiptEvents, loadReceiptIssuerName, receiptNoOfEntry, saveReceiptIssuerName, setActiveBook,
 } from "./store";
 
-function baseInput(overrides: Partial<ReceiptIssueInput> = {}): ReceiptIssueInput {
-  return {
-    payerName: "山田太郎",
-    amount: 5000,
-    issueDate: "2026-07-16",
-    note: "お品代として",
-    issuerName: "発行者花子",
-    ...overrides,
-  };
-}
-
-function baseReceipt(overrides: Partial<IssuedReceipt> = {}): IssuedReceipt {
-  return {
-    ...baseInput(),
-    id: "r1",
-    issueNo: 1,
-    createdAt: "2026-07-16T00:00:00.000Z",
-    ...overrides,
-  };
-}
-
-beforeEach(() => {
-  localStorage.clear();
+it("formats full receipt numbers including longer sequence numbers", () => {
+  expect(formatReceiptNo("AB123-0001")).toBe("No. AB123-0001");
+  expect(formatReceiptNo("AB123-12345")).toBe("No. AB123-12345");
 });
 
-describe("formatReceiptNo", () => {
-  it("4桁ゼロ埋め", () => {
-    expect(formatReceiptNo(1)).toBe("No. 0001");
-    expect(formatReceiptNo(42)).toBe("No. 0042");
-    expect(formatReceiptNo(123)).toBe("No. 0123");
-  });
+it("formats yen with grouping", () => {
+  expect([12345, 0, 1000000].map(formatYen)).toEqual(["¥12,345", "¥0", "¥1,000,000"]);
+});
 
-  it("5桁以上はそのまま", () => {
-    expect(formatReceiptNo(12345)).toBe("No. 12345");
+it("adds a payer honorific only when needed", () => {
+  expect(["テスト", "上様", "テスト御中"].map(formatPayerName)).toEqual(["テスト 様", "上様", "テスト御中"]);
+});
+
+it("builds a balanced receipt entry on the transaction date", () => {
+  const { receipt } = issueEvent([], { no: "AB123-0005", amount: 3000, issueDate: "2026-07-17", payerName: "上様" });
+  const entry = buildReceiptJournalEntry(receipt, journalChoice);
+  expect(entry).toMatchObject({
+    date: "2026-07-16", source: "receipt", description: "領収書発行 No. AB123-0005 上様",
+    lines: [{ accountId: "cash", debit: 3000, credit: 0 }, { accountId: "salary", debit: 0, credit: 3000 }],
   });
 });
 
-describe("formatYen", () => {
-  it("3桁区切りで¥をつける", () => {
-    expect(formatYen(12345)).toBe("¥12,345");
-    expect(formatYen(0)).toBe("¥0");
-    expect(formatYen(1000000)).toBe("¥1,000,000");
+describe("receipt input", () => {
+  const registrationNo = "T0000000000000";
+  const invalid: [string, Partial<ReceiptInput>][] = [
+    ["payer", { payerName: "" }], ["payer", { payerName: "  " }],
+    ["amount", { amount: 0 }], ["amount", { amount: -100 }], ["amount", { amount: 100.5 }],
+    ["issueDate", { issueDate: "2026/07/16" }], ["transactionDate", { transactionDate: "2026-02-29" }],
+    ["note", { note: "" }], ["issuer", { issuerName: "" }],
+    ["registrationNo", { registrationNo: "T123", taxLines: [{ rate: 0, amount: 5000, tax: 0 }] }],
+    ["taxMissing", { registrationNo }],
+    ["taxLine", { taxLines: [{ rate: 10, amount: 5000, tax: 0 }] }],
+    ["taxTotal", { taxLines: [{ rate: 10, amount: 110, tax: 10 }] }],
+    ["reducedLabel", { registrationNo, taxLines: [{ rate: 0, amount: 4892, tax: 0 }, { rate: 8, amount: 108, tax: 8 }] }],
+  ];
+  it("accepts a complete input", () => {
+    expect(receiptInputErrors(receiptInput())).toEqual([]);
+  });
+  it.each(invalid)("reports %s for %j", (code, overrides) => {
+    expect(receiptInputErrors(receiptInput(overrides))).toEqual([code]);
+  });
+  it.each([
+    ["2027-03-31", ["taxPeriod"]], ["2027-04-01", []],
+    ["2029-03-31", []], ["2029-04-01", ["taxPeriod"]],
+  ])("checks the 1%% rate on %s", (transactionDate, errors) => {
+    expect(receiptInputErrors(receiptInput({
+      transactionDate, amount: 101, taxLines: [{ rate: 1, amount: 101, tax: 1 }],
+    }))).toEqual(errors);
+  });
+  it("normalizes full-width registration characters and rejects a short number", () => {
+    expect(normalizeRegistrationNo("　ｔ－０００００００００００００　")).toBe(registrationNo);
+    expect(normalizeRegistrationNo("T000")).toBeNull();
   });
 });
 
-describe("formatPayerName", () => {
-  it("通常の名前には「 様」を付与", () => {
-    expect(formatPayerName("山田太郎")).toBe("山田太郎 様");
-  });
+it.each([[10, 10], [8, 8], [1, 1], [0, 0]])("rounds included tax down at %i%%", (rate, tax) => {
+  expect(includedTax(111, rate)).toBe(tax);
+});
 
-  it("末尾が「様」ならそのまま", () => {
-    expect(formatPayerName("上様")).toBe("上様");
+describe("stamp duty", () => {
+  const paper = { method: "cash", delivery: "paper", business: true } as const;
+  it.each([[49999, 0], [50000, 200], [1000000, 200], [1000001, 400]])("on a paper cash receipt of ¥%i is ¥%i", (amount, duty) => {
+    expect(stampDuty({ ...paper, amount })).toBe(duty);
+  });
+  it.each([
+    ["electronic delivery", { delivery: "electronic" }], ["card payment", { method: "card" }], ["non-business payment", { business: false }],
+  ] as const)("is zero for %s", (_name, change) => {
+    expect(stampDuty({ ...paper, amount: 50000, ...change })).toBe(0);
+  });
+  it("uses the tax-exclusive amount when a registration number is shown", () => {
+    const receipt = { ...paper, amount: 54998, taxLines: [{ rate: 10, amount: 54998, tax: 4999 }] };
+    expect(stampDuty(receipt)).toBe(200);
+    expect(stampDuty({ ...receipt, registrationNo: "T0000000000000" })).toBe(0);
   });
 });
 
-describe("validateReceiptInput", () => {
-  it("正常な入力はエラーなし", () => {
-    expect(validateReceiptInput(baseInput())).toEqual([]);
+describe("book receipt data", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("isolates receipts and issuer names by book", () => {
+    putLegacyReceipt(legacyReceipt({ id: "default-receipt" }));
+    saveReceiptIssuerName("Dummy default issuer");
+    const other = createBook("Dummy second book", "circle");
+    setActiveBook(other.id);
+    expect(loadReceiptEvents()).toEqual([]);
+    expect(loadReceiptIssuerName()).toBe("");
+
+    putLegacyReceipt(legacyReceipt({ id: "other-receipt" }));
+    saveReceiptIssuerName("Dummy second issuer");
+    expect(receiptStates(loadReceiptEvents()).map(state => state.receipt.id)).toEqual(["other-receipt"]);
+    expect(loadReceiptIssuerName()).toBe("Dummy second issuer");
+
+    setActiveBook("default");
+    expect(receiptStates(loadReceiptEvents()).map(state => state.receipt.id)).toEqual(["default-receipt"]);
+    expect(loadReceiptIssuerName()).toBe("Dummy default issuer");
   });
 
-  it("宛名が空/空白のみだとエラー", () => {
-    expect(validateReceiptInput(baseInput({ payerName: "" })).some((e) => e.includes("宛名"))).toBe(true);
-    expect(validateReceiptInput(baseInput({ payerName: "   " })).some((e) => e.includes("宛名"))).toBe(true);
+  it("clears the issuer when deleting a book without receipts", () => {
+    const book = createBook("Dummy other book", "circle");
+    setActiveBook(book.id);
+    saveReceiptIssuerName("Dummy issuer");
+    const key = `tc-books:receipt-issuer-v1:${book.id}`;
+    expect(localStorage.getItem(key)).not.toBeNull();
+    setActiveBook("default");
+    deleteBook(book.id);
+    expect(localStorage.getItem(key)).toBeNull();
   });
 
-  it("金額が0以下または非整数だとエラー", () => {
-    expect(validateReceiptInput(baseInput({ amount: 0 })).some((e) => e.includes("金額"))).toBe(true);
-    expect(validateReceiptInput(baseInput({ amount: -100 })).some((e) => e.includes("金額"))).toBe(true);
-    expect(validateReceiptInput(baseInput({ amount: 100.5 })).some((e) => e.includes("金額"))).toBe(true);
+  it("ignores malformed legacy JSON", () => {
+    localStorage.setItem(legacyKey("default"), "{not valid json");
+    expect(loadReceiptEvents()).toEqual([]);
   });
 
-  it("発行日がYYYY-MM-DD形式でないとエラー", () => {
-    expect(validateReceiptInput(baseInput({ issueDate: "2026/07/16" })).some((e) => e.includes("発行日"))).toBe(true);
-  });
-
-  it("但し書きが空だとエラー", () => {
-    expect(validateReceiptInput(baseInput({ note: "" })).some((e) => e.includes("但し書き"))).toBe(true);
-  });
-
-  it("発行者名が空だとエラー", () => {
-    expect(validateReceiptInput(baseInput({ issuerName: "" })).some((e) => e.includes("発行者名"))).toBe(true);
-  });
-});
-
-describe("buildIssuedReceipt", () => {
-  it("入力値をコピーしid/issueNo/createdAtを採番する", () => {
-    const input = baseInput();
-    const receipt = buildIssuedReceipt(input, 7);
-    expect(receipt.payerName).toBe(input.payerName);
-    expect(receipt.amount).toBe(input.amount);
-    expect(receipt.issueDate).toBe(input.issueDate);
-    expect(receipt.note).toBe(input.note);
-    expect(receipt.issuerName).toBe(input.issuerName);
-    expect(receipt.issueNo).toBe(7);
-    expect(typeof receipt.id).toBe("string");
-    expect(receipt.id.length).toBeGreaterThan(0);
-    expect(() => new Date(receipt.createdAt).toISOString()).not.toThrow();
-  });
-
-  it("金額はtruncされる", () => {
-    const receipt = buildIssuedReceipt(baseInput({ amount: 1000.9 }), 1);
-    expect(receipt.amount).toBe(1000);
-  });
-
-  it("newReceiptIdはユニークな文字列を返す", () => {
-    expect(newReceiptId()).not.toBe(newReceiptId());
-  });
-});
-
-describe("buildReceiptJournalEntry", () => {
-  it("借方=受取手段、貸方=収益科目のバランスした仕訳を返す", () => {
-    const receipt = baseReceipt({ amount: 3000, issueDate: "2026-07-10", issueNo: 5, payerName: "上様" });
-    const entry = buildReceiptJournalEntry(receipt, "cash", "sales");
-    expect(entry.lines).toEqual([
-      { accountId: "cash", debit: 3000, credit: 0 },
-      { accountId: "sales", debit: 0, credit: 3000 },
+  it("skips invalid legacy records and preserves legacy normalization during migration", () => {
+    localStorage.setItem(legacyKey("default"), JSON.stringify({ v: 1, receipts: [
+      null, "not-an-object", { id: "", issueNo: 1 }, { id: "zero", issueNo: 0 },
+      { id: "negative", issueNo: -3 }, { id: "valid", issueNo: 2.9 },
+    ] }));
+    const states = receiptStates(loadReceiptEvents());
+    expect(states.map(({ receipt }) => receipt)).toEqual([
+      expect.objectContaining({ id: "valid", no: "0002", amount: 0, payerName: "" }),
     ]);
-    expect(entry.date).toBe("2026-07-10");
-    expect(entry.source).toBe("receipt");
-    expect(entry.description).toContain("No. 0005");
-    expect(entry.description).toContain("上様");
-  });
-});
-
-describe("store: 発行済み領収書", () => {
-  it("upsert/load: issueNo降順で返る", () => {
-    upsertIssuedReceipt(baseReceipt({ id: "r1", issueNo: 1 }));
-    upsertIssuedReceipt(baseReceipt({ id: "r2", issueNo: 3 }));
-    upsertIssuedReceipt(baseReceipt({ id: "r3", issueNo: 2 }));
-    expect(loadIssuedReceipts().map((r) => r.id)).toEqual(["r2", "r3", "r1"]);
   });
 
-  it("upsert: id一致で置換", () => {
-    upsertIssuedReceipt(baseReceipt({ id: "r1", issueNo: 1, payerName: "山田太郎" }));
-    upsertIssuedReceipt(baseReceipt({ id: "r1", issueNo: 1, payerName: "田中花子" }));
-    const receipts = loadIssuedReceipts();
-    expect(receipts).toHaveLength(1);
-    expect(receipts[0].payerName).toBe("田中花子");
+  it("links only nonempty legacy journal IDs", () => {
+    localStorage.setItem(legacyKey("default"), JSON.stringify({ v: 1, receipts: [
+      { id: "linked", issueNo: 1, journalEntryId: "entry" },
+      { id: "empty", issueNo: 2, journalEntryId: "" },
+      { id: "numeric", issueNo: 3, journalEntryId: 42 },
+    ] }));
+    expect(receiptStates(loadReceiptEvents()).map(state => [state.receipt.id, state.entryId]).sort()).toEqual([
+      ["empty", undefined], ["linked", "entry"], ["numeric", undefined],
+    ]);
+    expect(receiptNoOfEntry("entry")).toBe("0001");
   });
 
-  it("delete: 指定idのみ削除", () => {
-    upsertIssuedReceipt(baseReceipt({ id: "r1", issueNo: 1 }));
-    upsertIssuedReceipt(baseReceipt({ id: "r2", issueNo: 2 }));
-    deleteIssuedReceipt("r1");
-    expect(loadIssuedReceipts().map((r) => r.id)).toEqual(["r2"]);
-  });
-
-  it("nextReceiptIssueNo: 空なら1、既存があればmax+1", () => {
-    expect(nextReceiptIssueNo()).toBe(1);
-    upsertIssuedReceipt(baseReceipt({ id: "r1", issueNo: 1 }));
-    upsertIssuedReceipt(baseReceipt({ id: "r2", issueNo: 5 }));
-    expect(nextReceiptIssueNo()).toBe(6);
-  });
-
-  it("帳簿ごとに分離される (receipts + issuer name)", () => {
-    upsertIssuedReceipt(baseReceipt({ id: "default-r", issueNo: 1 }));
-    saveReceiptIssuerName("デフォルト発行者");
-    expect(loadIssuedReceipts().map((r) => r.id)).toEqual(["default-r"]);
-    expect(loadReceiptIssuerName()).toBe("デフォルト発行者");
-
-    const book2 = createBook("サークルA", "circle");
-    setActiveBook(book2.id);
-    expect(loadIssuedReceipts()).toEqual([]);
+  it("uses an empty issuer for missing or invalid data", () => {
     expect(loadReceiptIssuerName()).toBe("");
-
-    upsertIssuedReceipt(baseReceipt({ id: "book2-r", issueNo: 1 }));
-    saveReceiptIssuerName("サークル発行者");
-    expect(loadIssuedReceipts().map((r) => r.id)).toEqual(["book2-r"]);
-    expect(loadReceiptIssuerName()).toBe("サークル発行者");
-
-    setActiveBook("default");
-    expect(loadIssuedReceipts().map((r) => r.id)).toEqual(["default-r"]);
-    expect(loadReceiptIssuerName()).toBe("デフォルト発行者");
+    for (const raw of ["{not valid json", JSON.stringify({ v: 1, name: 42 })]) {
+      localStorage.setItem("tc-books:receipt-issuer-v1:default", raw);
+      expect(loadReceiptIssuerName()).toBe("");
+    }
   });
 
-  it("deleteBook: 削除した帳簿のreceipts/issuer-nameキーも消える", () => {
-    const book2 = createBook("サークルA", "circle");
-    setActiveBook(book2.id);
-    upsertIssuedReceipt(baseReceipt({ id: "book2-r", issueNo: 1 }));
-    saveReceiptIssuerName("サークル発行者");
-    expect(localStorage.getItem(`tc-books:issued-receipts-v1:${book2.id}`)).not.toBeNull();
-    expect(localStorage.getItem(`tc-books:receipt-issuer-v1:${book2.id}`)).not.toBeNull();
-
-    setActiveBook("default");
-    deleteBook(book2.id);
-
-    expect(localStorage.getItem(`tc-books:issued-receipts-v1:${book2.id}`)).toBeNull();
-    expect(localStorage.getItem(`tc-books:receipt-issuer-v1:${book2.id}`)).toBeNull();
-  });
-
-  it("不正なJSONはloadIssuedReceiptsが[]を返す (throwしない)", () => {
-    localStorage.setItem("tc-books:issued-receipts-v1:default", "{not valid json");
-    expect(() => loadIssuedReceipts()).not.toThrow();
-    expect(loadIssuedReceipts()).toEqual([]);
-  });
-
-  it("形の壊れたレコードはスキップされる (throwしない)", () => {
-    localStorage.setItem(
-      "tc-books:issued-receipts-v1:default",
-      JSON.stringify({
-        v: 1,
-        receipts: [
-          null,
-          "not-an-object",
-          { id: "", issueNo: 1 }, // id空
-          { id: "bad-issueno", issueNo: 0 }, // issueNo < 1
-          { id: "bad-issueno-2", issueNo: -3 },
-          { id: "ok1", issueNo: 2.9 }, // truncして2
-        ],
-      }),
-    );
-    const receipts = loadIssuedReceipts();
-    expect(receipts.map((r) => r.id)).toEqual(["ok1"]);
-    expect(receipts[0].issueNo).toBe(2);
-    expect(receipts[0].amount).toBe(0);
-    expect(receipts[0].payerName).toBe("");
-  });
-
-  it("journalEntryIdは非空文字列のときのみ保持される", () => {
-    localStorage.setItem(
-      "tc-books:issued-receipts-v1:default",
-      JSON.stringify({
-        v: 1,
-        receipts: [
-          { id: "with-je", issueNo: 1, journalEntryId: "e1" },
-          { id: "without-je", issueNo: 2, journalEntryId: "" },
-          { id: "bad-je-type", issueNo: 3, journalEntryId: 42 },
-        ],
-      }),
-    );
-    const receipts = loadIssuedReceipts();
-    expect(receipts.find((r) => r.id === "with-je")?.journalEntryId).toBe("e1");
-    expect(receipts.find((r) => r.id === "without-je")?.journalEntryId).toBeUndefined();
-    expect(receipts.find((r) => r.id === "bad-je-type")?.journalEntryId).toBeUndefined();
-  });
-
-  it("loadReceiptIssuerName: 保存が無ければ空文字、不正な形も空文字", () => {
-    expect(loadReceiptIssuerName()).toBe("");
-    localStorage.setItem("tc-books:receipt-issuer-v1:default", "{not valid json");
-    expect(loadReceiptIssuerName()).toBe("");
-    localStorage.setItem("tc-books:receipt-issuer-v1:default", JSON.stringify({ v: 1, name: 42 }));
-    expect(loadReceiptIssuerName()).toBe("");
-  });
-
-  it("saveReceiptIssuerName/loadReceiptIssuerName: roundtrip", () => {
-    saveReceiptIssuerName("屋号 テスト商店");
-    expect(loadReceiptIssuerName()).toBe("屋号 テスト商店");
+  it("round-trips an issuer name", () => {
+    saveReceiptIssuerName("Dummy Issuer");
+    expect(loadReceiptIssuerName()).toBe("Dummy Issuer");
   });
 });

@@ -10,6 +10,7 @@ import type { Command, Ctx, Io, Values } from './command.ts';
 import { ENTRY_COMMANDS, ENTRY_HELP } from './entries.ts';
 import { FILE_COMMANDS, FILE_HELP } from './files.ts';
 import { MCP_COMMANDS, MCP_HELP } from './mcp.ts';
+import { RECEIPT_COMMANDS, RECEIPT_HELP } from './receipts.ts';
 import { REPORT_COMMANDS, REPORT_HELP } from './reports.ts';
 import { openStore } from './store.ts';
 import { VAULT_COMMANDS, VAULT_HELP } from './vault.ts';
@@ -27,13 +28,14 @@ const COMMANDS: Record<string, Command> = {
   ...BOOK_COMMANDS,
   ...ACCOUNT_COMMANDS,
   ...ENTRY_COMMANDS,
+  ...RECEIPT_COMMANDS,
   ...REPORT_COMMANDS,
   ...FILE_COMMANDS,
   ...VAULT_COMMANDS,
   ...MCP_COMMANDS,
 };
 
-const AREAS = [BOOK_HELP, ACCOUNT_HELP, ENTRY_HELP, REPORT_HELP, FILE_HELP, VAULT_HELP, MCP_HELP];
+const AREAS = [BOOK_HELP, ACCOUNT_HELP, ENTRY_HELP, RECEIPT_HELP, REPORT_HELP, FILE_HELP, VAULT_HELP, MCP_HELP];
 
 export const HELP = `Usage: tc-books <command> [options]
 
@@ -146,7 +148,7 @@ async function main(argv: string[], io: Io): Promise<number> {
       ? await command.run(ctx, positionals, values as Values)
       : await store.transactAsync(async () => command.run(ctx, positionals, values as Values));
     if (output) io.stdout(values.json ? `${JSON.stringify(output.json, null, 2)}\n` : `${printable(output.text)}\n`);
-    return 0;
+    return output?.exitCode ?? 0;
   } finally {
     store.close();
   }

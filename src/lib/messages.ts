@@ -158,8 +158,6 @@ const ja = {
   receiptNote: "但し書き",
   receiptJournalEntry: "仕訳",
   receiptJournalRecorded: "仕訳済",
-  receiptPrint: "印刷",
-  receiptConfirmDelete: "この領収書を削除しますか?\n{receipt}\n※紐づく仕訳がある場合、仕訳は削除されません",
   receiptFormTitle: "領収書を発行",
   receiptFormatHint: "領収書は日本語の書式で印刷されます。",
   receiptPayerExample: "例: 山田太郎",
@@ -170,15 +168,7 @@ const ja = {
   receiptMethod: "受取手段",
   receiptRevenueAccount: "収益科目",
   receiptIssue: "発行する",
-  receiptPreview: "印刷プレビュー",
   receiptSavePng: "PNG保存",
-  receiptSaving: "保存中…",
-  receiptSaveFailed: "画像の保存に失敗しました。「印刷」からPDF保存もできます。",
-  receiptPayerRequired: "宛名を入力してください",
-  receiptAmountInvalid: "金額は1円以上の整数で入力してください",
-  receiptDateInvalid: "発行日はYYYY-MM-DD形式で入力してください",
-  receiptNoteRequired: "但し書きを入力してください",
-  receiptIssuerRequired: "発行者名を入力してください",
 };
 
 const en = {
@@ -339,8 +329,6 @@ const en = {
   receiptNote: "Description",
   receiptJournalEntry: "Journal entry",
   receiptJournalRecorded: "Recorded",
-  receiptPrint: "Print",
-  receiptConfirmDelete: "Delete this receipt?\n{receipt}\nAny linked journal entry will not be deleted.",
   receiptFormTitle: "Issue a receipt",
   receiptFormatHint: "The receipt is printed in Japanese. The prefilled description, “お品代として”, means “for goods purchased”.",
   receiptPayerExample: "e.g. Taro Yamada",
@@ -351,15 +339,7 @@ const en = {
   receiptMethod: "Received via",
   receiptRevenueAccount: "Income account",
   receiptIssue: "Issue receipt",
-  receiptPreview: "Print preview",
   receiptSavePng: "Save PNG",
-  receiptSaving: "Saving…",
-  receiptSaveFailed: "Could not save the image. You can also save a PDF using “Print”.",
-  receiptPayerRequired: "Enter the payer's name",
-  receiptAmountInvalid: "Enter the amount as a whole number of at least 1 yen",
-  receiptDateInvalid: "Enter the issue date in YYYY-MM-DD format",
-  receiptNoteRequired: "Enter a description",
-  receiptIssuerRequired: "Enter the issuer's name",
 };
 
 const zhCN = {
@@ -520,8 +500,6 @@ const zhCN = {
   receiptNote: "款项说明",
   receiptJournalEntry: "分录",
   receiptJournalRecorded: "已记账",
-  receiptPrint: "打印",
-  receiptConfirmDelete: "要删除此收据吗？\n{receipt}\n关联的分录不会被删除。",
   receiptFormTitle: "开具收据",
   receiptFormatHint: "收据以日语格式打印。预填的说明“お品代として”表示“货款”。",
   receiptPayerExample: "例如：山田太郎",
@@ -532,15 +510,7 @@ const zhCN = {
   receiptMethod: "收款方式",
   receiptRevenueAccount: "收入科目",
   receiptIssue: "开具",
-  receiptPreview: "打印预览",
   receiptSavePng: "保存 PNG",
-  receiptSaving: "正在保存…",
-  receiptSaveFailed: "图片保存失败。也可以通过“打印”保存为 PDF。",
-  receiptPayerRequired: "请输入付款人",
-  receiptAmountInvalid: "金额请输入不小于 1 日元的整数",
-  receiptDateInvalid: "请按 YYYY-MM-DD 格式输入开具日期",
-  receiptNoteRequired: "请输入款项说明",
-  receiptIssuerRequired: "请输入开具人名称",
 };
 
 export const messages: Record<Locale, Record<keyof typeof ja, string>> = { ja, en, "zh-CN": zhCN };

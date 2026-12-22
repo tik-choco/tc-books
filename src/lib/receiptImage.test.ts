@@ -1,20 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { IssuedReceipt } from "../types";
-import { RECEIPT_SHEET_CSS, buildReceiptSvg, receiptPngFileName } from "./receiptImage";
-
-function baseReceipt(overrides: Partial<IssuedReceipt> = {}): IssuedReceipt {
-  return {
-    id: "r1",
-    payerName: "山田太郎",
-    amount: 5000,
-    issueDate: "2026-07-16",
-    note: "お品代として",
-    issuerName: "発行者花子",
-    issueNo: 1,
-    createdAt: "2026-07-16T00:00:00.000Z",
-    ...overrides,
-  };
-}
+import { issueEvent } from "../testing/receiptFixtures";
+import { RECEIPT_SHEET_CSS, buildReceiptSvg, receiptFileName } from "./receiptImage";
 
 describe("RECEIPT_SHEET_CSS", () => {
   it("外部リソース参照やCSS変数を含まない", () => {
@@ -25,6 +11,8 @@ describe("RECEIPT_SHEET_CSS", () => {
   });
 
   it("sheetの基本規則を含む", () => {
+    // Without it the sheet is wider than the image, and its right side is cut off.
+    expect(RECEIPT_SHEET_CSS).toContain("box-sizing: border-box");
     expect(RECEIPT_SHEET_CSS).toContain(".receipt-print-sheet");
     expect(RECEIPT_SHEET_CSS).toContain(".rps-amount-box");
   });
@@ -46,14 +34,14 @@ describe("buildReceiptSvg", () => {
   });
 });
 
-describe("receiptPngFileName", () => {
-  it("issueNoを4桁ゼロ埋めしたファイル名を返す", () => {
-    const receipt = baseReceipt({ issueNo: 1, issueDate: "2026-07-16" });
-    expect(receiptPngFileName(receipt)).toBe("領収書_0001_2026-07-16.png");
+describe("receiptFileName", () => {
+  it("uses the transaction date, payer, amount and full chain number for a PNG", () => {
+    const { receipt } = issueEvent([], { no: "AB123-0001", issueDate: "2026-08-01" });
+    expect(receiptFileName(receipt, "image/png")).toBe("2026-07-16_Dummy Payer_5000_AB123-0001.png");
   });
 
-  it("issueNoが5桁以上ならそのまま", () => {
-    const receipt = baseReceipt({ issueNo: 12345, issueDate: "2026-08-01" });
-    expect(receiptPngFileName(receipt)).toBe("領収書_12345_2026-08-01.png");
+  it("keeps a longer sequence and sanitizes the payer for an SVG original", () => {
+    const { receipt } = issueEvent([], { no: "AB123-12345", payerName: 'Dummy/A:B?"C' });
+    expect(receiptFileName(receipt, "image/svg+xml")).toBe("2026-07-16_Dummy_A_B__C_5000_AB123-12345.svg");
   });
 });

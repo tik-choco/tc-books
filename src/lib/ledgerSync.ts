@@ -1,5 +1,5 @@
 import { canonical, type VaultRecord, type VaultTombstone } from "./vault/adapter";
-import { draftPart, parseLedgerRecords, validDraftCid, type LedgerSnapshot } from "./vault/ledger";
+import { imagePartOf, parseLedgerRecords, validDraftCid, type LedgerSnapshot } from "./vault/ledger";
 import { FUTURE_WINDOW, recordKey } from "./vault/metadata";
 
 export const MAX_LEDGER_MESSAGE_BYTES = 48 * 1024 - 1;
@@ -72,7 +72,7 @@ async function hashItem(json: string): Promise<string> {
 
 function serializeSnapshot({ state, cids }: LedgerSnapshot) {
   return [...state.records, ...state.tombstones].map(record => {
-    const part = draftPart(record);
+    const part = imagePartOf(record);
     const cid = part && cids.get(part);
     const deleted = "deletedAt" in record;
     const item: WireItem = validDraftCid(cid) ? [record, cid] : [record];
@@ -103,7 +103,7 @@ function parseItems(items: unknown[]): LedgerSnapshot {
     if ("deletedAt" in record) tombstones.push(record);
     else records.push(record);
     if (cid !== undefined) {
-      const part = draftPart(record as unknown as VaultRecord);
+      const part = imagePartOf(record as unknown as VaultRecord);
       if (!part || !validDraftCid(cid)) throw new Error("Invalid ledger image reference");
       cids.set(part, cid);
     }
@@ -192,7 +192,16 @@ export class LedgerRoomSync {
       batch = [];
       size = prefix.length + 2;
     };
-    for (const { json } of items) {
+    // A device with an older version rejects a whole message that has a receipt event, so those go separately.
+    const isEvent = (item: SerializedItem) => item.key.startsWith('["receiptEvent"');
+    const sorted = [...items.filter(item => !isEvent(item)), ...items.filter(isEvent)];
+    let events = false;
+    for (const item of sorted) {
+      const { json } = item;
+      if (isEvent(item) && !events) {
+        flush();
+        events = true;
+      }
       const bytes = encoder.encode(json).byteLength;
       if (size + bytes + 1 > MAX_LEDGER_MESSAGE_BYTES) flush();
       if (size + bytes > MAX_LEDGER_MESSAGE_BYTES) {

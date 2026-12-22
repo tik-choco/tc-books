@@ -40,7 +40,7 @@ A library made by tc-books CLI 0.1, which used separate tables, is converted aut
 
 Commands that work on one book take `--book <book>`. Without it the CLI uses the book chosen with `tc-books book use`, which is the app's selected book. Books, entries and accounts can be given as an id or as the first 4 or more characters of an id. A book can also be given by its exact name and an account by its code.
 
-The last book cannot be deleted.
+The last book and books with issued receipts cannot be deleted.
 
 ## Commands
 
@@ -63,6 +63,10 @@ The last book cannot be deleted.
 | `income <amount> <category> [...]` | Record income |
 | `edit <entry> [--date D] [--description T] [--memo M] [--debit ...] [--credit ...]` | Change an entry. Giving `--debit` or `--credit` replaces all lines |
 | `delete <entry>` | Delete an entry |
+| `receipts [--from D] [--to D] [--min YEN] [--max YEN] [--payer T] [--status active\|void\|corrected\|reissued]` | List receipts |
+| `receipt get <receipt>` | Show one receipt and its history |
+| `receipt verify [--against <backup.json>]` | Check receipt history and the linked journal entries |
+| `receipt repair` | Restore journal entries from receipt history and list cases for manual review |
 | `report trial-balance [--from D] [--to D]` | Trial balance |
 | `report income-statement [--from D] [--to D] [--month YYYY-MM]` | Income statement |
 | `report balance-sheet [--as-of D]` | Balance sheet (default today) |
@@ -95,6 +99,16 @@ With `--json`, results are printed to standard output as JSON, and errors go to 
 | 1 | Could not be done |
 | 2 | Wrong use: unknown command or option, or the wrong number of arguments |
 
+## Receipts
+
+All four receipt commands accept `--book <book>` and `--json`. The `receipts` date range applies to the transaction date. Date and amount bounds are inclusive, amounts are non-negative whole yen, and `--payer` matches part of the payer's name.
+
+`receipt get` accepts a receipt number, an id or a unique id prefix of at least four characters. It shows the receipt's history, linked journal entry and estimated stamp duty. Older receipts may lack the information needed for a stamp duty estimate.
+
+`receipt verify` reports the log fingerprint, event and problem counts, signers, and any problems in the log or the linked entries. It prints the report to standard output even when problems cause exit code 1. To detect missing history, pass an earlier app or CLI JSON backup with `--against`. The command uses the book with the same id, or the only book with receipt events when the id is absent.
+
+`receipt repair` restores missing or changed entries when the receipt history has a snapshot. It lists cases that need a person to decide. A linked entry's date and total are locked, and the entry cannot be deleted. Use the app to issue, void or correct receipts and to render their originals.
+
 ## Exchanging files with the app
 
 `export` and `import` are exactly the app's **Settings → Export JSON** and **Import JSON** (a MultiBookBundle v2 file).
@@ -102,11 +116,15 @@ With `--json`, results are printed to standard output as JSON, and errors go to 
 - App to CLI: export in the app, then run `tc-books import <file>`.
 - CLI to app: run `tc-books export <file>`, then import it in the app.
 
+Backups include each book's receipt events when present. `import` reports how many receipt events it added. Older JSON backups can still be imported.
+
 Importing only adds and updates; it never deletes. Books are matched by id. A book that is not known locally is created with a new id, and importing the same file again merges into that book instead of creating another. Use [MistVault](#sync-with-mistvault) when deletions should be carried over.
 
 ## Sync with MistVault
 
 MistVault keeps an encrypted backup of your books on your mistl node and syncs them with the app on your other devices. The settings are the app's: the code shown in the app's **Settings → Backup** works in the CLI, and the other way around. The mistl node must be online.
+
+Use this version or later on every device and CLI that shares a book with receipts. Older versions refuse to load a book's vault once it contains the new receipt history and leave the vault intact.
 
 Set it up in one of two ways:
 
@@ -184,5 +202,4 @@ In the app, MCP is paired through mistl. Its per-book access labels now read "Re
 ## Not yet supported
 
 - Creating or accepting invitations to shared ledgers. Shared ledgers that are already in the library sync normally.
-- Receipt images and receipt issuance.
 - The AI features.

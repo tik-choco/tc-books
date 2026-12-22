@@ -3,7 +3,7 @@ import { toolRisk } from '@tik-choco/mistlib-mcp/mcp';
 import { mergeAccounts } from '../src/lib/chart.ts';
 import { createBooksTools, scopeAllows } from '../src/lib/mcpCore.ts';
 import type { McpScope } from '../src/lib/mcpCore.ts';
-import { appendMcpEntry, deleteMcpEntry, loadMcpJournalHistory, undoMcpChange, updateMcpEntry } from '../src/lib/store.ts';
+import { appendMcpEntry, deleteMcpEntry, loadMcpJournalHistory, loadReceiptEvents, undoMcpChange, updateMcpEntry } from '../src/lib/store.ts';
 import type { Book } from '../src/types.ts';
 import { BOOK_OPTION, find, opt, selectBook, table, VERSION, yen } from './command.ts';
 import type { Command } from './command.ts';
@@ -121,8 +121,15 @@ export async function serveMcp(store: Store, input: NodeJS.ReadableStream, send:
     entriesOf: (book) => store.entries(book.id),
     // The app's MCP history, so that "mcp history" and "mcp undo" work as in the app.
     appendEntry: (book, entry) => appendMcpEntry(book, entry),
-    updateEntry: (book, next) => updateMcpEntry(book, next),
-    deleteEntry: (book, entryId) => deleteMcpEntry(book, entryId),
+    updateEntry: (book, next) => {
+      // Migrate legacy receipts before checking the entry lock.
+      loadReceiptEvents(book.id);
+      return updateMcpEntry(book, next);
+    },
+    deleteEntry: (book, entryId) => {
+      loadReceiptEvents(book.id);
+      return deleteMcpEntry(book, entryId);
+    },
   }, { visible: (book) => scopeOf(book) !== 'none' });
 
   const reply = (id: unknown, result: object) => ({ jsonrpc: '2.0', id, result });

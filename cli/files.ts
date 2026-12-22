@@ -5,8 +5,8 @@ import { BOOK_OPTION, opt, selectBook } from './command.ts';
 import type { Command } from './command.ts';
 
 export const FILE_HELP = `Files
-  export <file> [--book <book>]        Write a backup JSON of all books (or one), as the app's Settings > Export JSON
-  import <file>                        Merge a backup JSON, as the app's Settings > Import JSON; adds and updates, never deletes`;
+  export <file> [--book <book>]        Write a backup JSON of all books (or one), including receipt history
+  import <file>                        Merge a backup JSON, including receipt history, as in the app's Settings`;
 
 function writeAtomically(path: string, text: string): void {
   const temporary = `${path}.${process.pid}.tmp`;
@@ -25,7 +25,7 @@ export const FILE_COMMANDS: Record<string, Command> = {
     options: BOOK_OPTION,
     run({ io, store }, [file], values) {
       const ref = opt(values, 'book');
-      const bundle = loadMultiBookBundle();
+      const bundle = loadMultiBookBundle(); // Includes receipt events for each book that has them.
       if (ref !== undefined) {
         const { id } = selectBook(store, ref);
         bundle.books = bundle.books.filter(({ book }) => book.id === id);
@@ -57,6 +57,7 @@ export const FILE_COMMANDS: Record<string, Command> = {
           `Entries updated: ${result.entriesUpdated}`,
           `Entries skipped: ${result.entriesSkipped}`,
           `Accounts changed: ${result.accountsChanged}`,
+          `Receipt events added: ${result.receiptEventsAdded}`,
         ].join('\n'),
         json: result,
       };

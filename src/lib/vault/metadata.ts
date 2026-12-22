@@ -1,6 +1,6 @@
 import { readIndexMetadata } from "./indexMetadata";
 
-export type RecordKind = "book" | "active" | "entry" | "account" | "issuer" | "receipt" | "draft";
+export type RecordKind = "book" | "active" | "entry" | "account" | "issuer" | "receipt" | "receiptEvent" | "draft";
 
 export interface RecordId {
   kind: RecordKind;
@@ -28,6 +28,8 @@ export const FUTURE_WINDOW = 366 * 24 * 60 * 60 * 1000;
 export function clampStamp(value: unknown, ceiling: number): number {
   return typeof value === "number" && !Number.isNaN(value) ? Math.max(0, Math.min(ceiling, Math.trunc(value))) : 0;
 }
+// "receiptEvent" is absent on purpose. Its records are immutable and never deleted, so they need no revision, and
+// an older version of the app in another tab would discard all revisions if it met an unknown kind here.
 const kinds: RecordKind[] = ["book", "active", "entry", "account", "issuer", "receipt", "draft"];
 
 export function recordKey(record: RecordId): string {

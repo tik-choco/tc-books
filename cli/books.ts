@@ -9,7 +9,8 @@ export const BOOK_HELP = `Books
   book rename <book> <name>            Rename a book
   book kind <book> <kind>              Change the kind of a book (its standard chart of accounts)
   book use <book>                      Choose the book used without --book (the app's selected book)
-  book delete <book> [--force]         Delete a book with all its entries`;
+  book delete <book> [--force]         Delete a book with all its entries. Requires --force.
+                                       The last book and books with issued receipts cannot be deleted.`;
 
 function parseKind(value: string): BookKind {
   const kind = BOOK_KINDS.find((item) => item === value);

@@ -1,6 +1,6 @@
 import { storageAdd, storageGet } from "../mistClient";
 import { draftPartCids } from "../store";
-import type { VaultState } from "./adapter";
+import type { VaultRecord, VaultState, VaultTombstone } from "./adapter";
 import type { VaultParts } from "@tik-choco/mistvault";
 
 export const VAULT_PART_PREFIX = "tc-books:vault-part-v1:";
@@ -72,13 +72,19 @@ export async function cachePart(bytes: Uint8Array): Promise<string> {
   return id;
 }
 
+/** The image a record refers to: a draft's photo, or the original of an issued receipt. */
+export function recordImage(record: VaultRecord | VaultTombstone): Pick<ImagePart, "imagePart" | "imageSize"> | undefined {
+  if (!("value" in record) || typeof record.value !== "object") return undefined;
+  if (record.kind === "draft" && "imagePart" in record.value) return record.value;
+  if (record.kind === "receiptEvent" && "original" in record.value) return record.value.original;
+}
+
 export const vaultImageParts: VaultParts<Pick<VaultState, "records">> = {
   list(state) {
     const parts = new Map<string, number>();
     for (const record of state.records) {
-      if (record.kind === "draft" && typeof record.value === "object" && "imagePart" in record.value) {
-        parts.set(record.value.imagePart, record.value.imageSize);
-      }
+      const image = recordImage(record);
+      if (image) parts.set(image.imagePart, image.imageSize);
     }
     return [...parts].map(([id, size]) => ({ id, size }));
   },

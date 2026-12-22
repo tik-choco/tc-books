@@ -56,6 +56,7 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
   const dir = useEnterDirection(TAB_ORDER, tab);
   const mainRef = useRef<HTMLElement>(null);
   const ledgerVaults = getLedgerVaults();
+  const [verifyCode, setVerifyCode] = useState(() => readHash().verify);
   const [inviteError, setInviteError] = useState(false);
 
   // Switching tabs should not carry over the previous tab's scroll offset.
@@ -73,7 +74,8 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
     function followHash(initial = false) {
       setJournalEntryId(undefined);
       const code = consumeDeviceLink();
-      const { tab, book, vaultSetting } = readHash();
+      const { tab, book, vaultSetting, verify } = readHash();
+      setVerifyCode(verify);
       const messages = LEDGER_MESSAGES[getLocale()];
       setInviteError(Boolean(book && revokedBookRooms().has(book)));
       if (book && ledgerVaults.join(book, messages.joinedName, vaultSetting)) {
@@ -93,6 +95,7 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
   function selectTab(next: MainTab, entryId?: string) {
     setJournalEntryId(entryId);
     setInviteError(false);
+    setVerifyCode(undefined);
     setTab(next);
     writeHash(next);
   }
@@ -166,11 +169,11 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
           {tab === "journal" && <JournalView focusEntryId={journalEntryId} />}
           {tab === "ledger" && <LedgerView />}
           {tab === "reports" && <ReportsView />}
-          {tab === "receipts" && <ReceiptsView />}
+          {tab === "receipts" && <ReceiptsView verifyCode={verifyCode} onVerifyClosed={() => { if (verifyCode !== undefined) selectTab("receipts"); }} />}
           {tab === "settings" && <SettingsView pendingVaultCode={pendingVaultCode} onVaultLinkHandled={() => setPendingVaultCode(null)} vault={vault} />}
         </div>
       </main>
-      {showOnboarding && <Onboarding onClose={closeOnboarding} onRecordExpense={recordFirstExpense} />}
+      {showOnboarding && verifyCode === undefined && <Onboarding onClose={closeOnboarding} onRecordExpense={recordFirstExpense} />}
     </div>
   );
 }

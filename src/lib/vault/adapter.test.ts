@@ -1,3 +1,4 @@
+import { deleteLegacyReceipt, putLegacyReceipt } from "../../testing/legacyReceipts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, IssuedReceipt, JournalEntry, ReceiptDraft } from "../../types";
 
@@ -17,10 +18,10 @@ vi.mock("../mistClient", () => ({
 }));
 
 import {
-  createBook, deleteBook, deleteCustomAccount, deleteEntry, deleteIssuedReceipt, deleteReceiptDraft,
-  getActiveBookId, loadBooks, loadCustomAccounts, loadEntries, loadIssuedReceipts, loadReceiptDrafts,
+  createBook, deleteBook, deleteCustomAccount, deleteEntry, deleteReceiptDraft,
+  getActiveBookId, loadBooks, loadCustomAccounts, loadEntries, loadLegacyReceipts, loadReceiptDrafts,
   loadReceiptIssuerName, renameBook, saveReceiptIssuerName, setActiveBook, subscribeBooks,
-  updateBookKind, upsertCustomAccount, upsertEntry, upsertIssuedReceipt, upsertReceiptDraft,
+  updateBookKind, upsertCustomAccount, upsertEntry, upsertReceiptDraft,
 } from "../store";
 import { createVaultAdapter } from "./adapter";
 import type { VaultRecord, VaultState } from "./adapter";
@@ -96,14 +97,14 @@ describe("books vault adapter", () => {
     renameBook("default", "Personal");
     upsertEntry(entry());
     upsertCustomAccount(account());
-    upsertIssuedReceipt(receipt());
+    putLegacyReceipt(receipt());
     saveReceiptIssuerName("First issuer");
     await upsertReceiptDraft(draft());
     const other = createBook("Circle", "circle");
     setActiveBook(other.id);
     upsertEntry(entry("other-entry", "Travel"));
     upsertCustomAccount(account("other-account", "Travel"));
-    upsertIssuedReceipt(receipt("other-receipt"));
+    putLegacyReceipt(receipt("other-receipt"));
     saveReceiptIssuerName("Second issuer");
     await upsertReceiptDraft(draft("other-draft", "other-image"));
 
@@ -127,7 +128,7 @@ describe("books vault adapter", () => {
     expect(loadBooks().map(book => book.name).sort()).toEqual(["Circle", "Personal"]);
     expect(loadEntries().map(item => item.id)).toEqual(["other-entry"]);
     expect(loadCustomAccounts().map(item => item.id)).toEqual(["other-account"]);
-    expect(loadIssuedReceipts().map(item => item.id)).toEqual(["other-receipt"]);
+    expect(loadLegacyReceipts().map(item => item.id)).toEqual(["other-receipt"]);
     expect(loadReceiptIssuerName()).toBe("Second issuer");
     expect((await loadReceiptDrafts())[0].imageDataUrl).toBe(draft("other-draft", "other-image").imageDataUrl);
     setActiveBook("default");
@@ -184,11 +185,11 @@ describe("books vault adapter", () => {
 
   it("records deletions and prevents stale entries, accounts, receipts and drafts from returning", async () => {
     const adapter = createVaultAdapter();
-    upsertEntry(entry()); upsertCustomAccount(account()); upsertIssuedReceipt(receipt());
+    upsertEntry(entry()); upsertCustomAccount(account()); putLegacyReceipt(receipt());
     await upsertReceiptDraft(draft());
     const stale = await adapter.snapshot();
     vi.advanceTimersByTime(1000);
-    deleteEntry("entry"); deleteCustomAccount("account"); deleteIssuedReceipt("receipt"); await deleteReceiptDraft("draft");
+    deleteEntry("entry"); deleteCustomAccount("account"); deleteLegacyReceipt("receipt"); await deleteReceiptDraft("draft");
     const deleted = await adapter.snapshot();
     expect(deleted.tombstones.map(item => item.kind).sort()).toEqual(["account", "draft", "entry", "receipt"]);
     const merged = adapter.merge(stale, deleted);

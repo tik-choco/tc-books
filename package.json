@@ -15,14 +15,18 @@
     "test:e2e": "node --test --test-concurrency=1 scripts/e2e.mjs"
   },
   "dependencies": {
+    "@noble/hashes": "^2.5.1",
     "@tik-choco/mistai": "0.10.5",
     "@tik-choco/mistlib": "0.8.0-beta.6",
     "@tik-choco/mistlib-mcp": "0.2.0",
     "@tik-choco/mistlib-web": "0.3.1-beta.7",
+    "@tik-choco/mistseed": "^0.2.0",
+    "@tik-choco/mistsign": "^0.1.1",
     "@tik-choco/mistvault": "^0.4.0",
     "lucide-preact": "^0.577.0",
     "playwright-core": "^1.65.2",
-    "preact": "^10.29.3"
+    "preact": "^10.29.3",
+    "qrcode-generator": "^2.0.4"
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.10.5",

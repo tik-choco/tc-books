@@ -1,12 +1,12 @@
-import { draftCidsForBook, draftTimesForBook, JOINED_BOOK_EPOCH, loadBooks, prepareVaultStore, subscribeBooks } from "../store";
+import { draftCidsForBook, draftTimesForBook, JOINED_BOOK_EPOCH, loadBooks, loadReceiptEvents, prepareVaultStore, subscribeBooks } from "../store";
 import type { Book } from "../../types";
 import {
   canonical, collectVaultRecords, materializeVaultRecords, mergeVaultRecords, parseVaultState, VAULT_APP,
-  type VaultDraft, type VaultRecord, type VaultState, type VaultTombstone,
+  type VaultRecord, type VaultState, type VaultTombstone,
 } from "./adapter";
 import { METADATA_KEY, readMetadata, recordKey } from "./metadata";
 import { INDEX_META_KEY, readIndexMetadata, revokedBookRooms } from "./indexMetadata";
-import { VAULT_PART_PREFIX, vaultImageParts } from "./parts";
+import { recordImage, VAULT_PART_PREFIX, vaultImageParts } from "./parts";
 import type { VaultAdapter } from "./types";
 
 // A book's local database ID and sharing flag are specific to the installation.
@@ -22,8 +22,8 @@ export function validDraftCid(cid: unknown): cid is string {
   return typeof cid === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(cid);
 }
 
-export function draftPart(record: VaultRecord | VaultTombstone): string | undefined {
-  if ("value" in record && record.kind === "draft") return (record.value as VaultDraft).imagePart;
+export function imagePartOf(record: VaultRecord | VaultTombstone): string | undefined {
+  return recordImage(record)?.imagePart;
 }
 
 export function parseLedgerState(value: unknown): VaultState {
@@ -31,7 +31,7 @@ export function parseLedgerState(value: unknown): VaultState {
   for (const record of state.records) {
     if (record.kind === "book") {
       if (record.id !== LEDGER_ID || "roomId" in (record.value as Book) || "shared" in (record.value as Book)) throw new Error("Invalid ledger metadata");
-    } else if (record.kind === "active" || record.bookId !== LEDGER_ID || (record.kind === "draft" && !draftPart(record))) {
+    } else if (record.kind === "active" || record.bookId !== LEDGER_ID || (record.kind === "draft" && !imagePartOf(record))) {
       throw new Error("Invalid ledger record");
     }
   }
@@ -60,7 +60,7 @@ function toLedgerState(state: VaultState, deletedThrough?: number): VaultState {
 
 function applyCutoff(state: VaultState): VaultState {
   const cutoff = state.tombstones.find(r => r.kind === "book")?.deletedAt;
-  return cutoff === undefined ? state : { ...state, records: state.records.filter(r => !r.bookId || r.updatedAt > cutoff) };
+  return cutoff === undefined ? state : { ...state, records: state.records.filter(r => !r.bookId || r.kind === "receiptEvent" || r.updatedAt > cutoff) };
 }
 
 function mergeLedgerRecords(a: VaultState, b: VaultState): VaultState {
@@ -77,7 +77,7 @@ export function createLedgerSyncStore(bookId: string, roomId: string) {
       if (!currentBook()) return { state: { v: 1, records: [], tombstones: [] }, cids: new Map() };
       const cids = draftCidsForBook(bookId);
       for (const record of state.records) {
-        const part = draftPart(record);
+        const part = imagePartOf(record);
         if (!part || cids.has(part)) continue;
         const cid = localStorage.getItem(VAULT_PART_PREFIX + part);
         if (validDraftCid(cid)) cids.set(part, cid);
@@ -112,7 +112,7 @@ export function createLedgerSyncStore(bookId: string, roomId: string) {
         const cids = draftCidsForBook(bookId);
         let learnedCid = false;
         for (const record of merged.records) {
-          const part = draftPart(record);
+          const part = imagePartOf(record);
           const cid = part && remote.cids.get(part);
           if (part && cid && !cids.has(part)) {
             cids.set(part, cid);
@@ -140,6 +140,14 @@ export function createLedgerSyncStore(bookId: string, roomId: string) {
           { bookId, roomId, cids, deletedThrough, unreadableDrafts: new Set(unavailable.keys()) });
         if (localStorage.getItem(METADATA_KEY) !== current.token || localStorage.getItem(INDEX_META_KEY) !== indexToken) continue;
         commit();
+        // Other peers' originals are found through these addresses. A draft keeps its address itself.
+        for (const record of merged.records) {
+          const part = record.kind === "receiptEvent" ? imagePartOf(record) : undefined;
+          const cid = part && cids.get(part);
+          if (cid && localStorage.getItem(VAULT_PART_PREFIX + part) === null) {
+            try { localStorage.setItem(VAULT_PART_PREFIX + part, cid); } catch { /* Learned again at the next sync. */ }
+          }
+        }
         return;
       }
       throw new Error("Ledger changed while applying realtime records");
@@ -156,7 +164,7 @@ export function createScopeVaultAdapter(bookId: string, roomId: string): VaultAd
     if (!book) return "";
     const revisions = readMetadata().records.filter(record => record.bookId === bookId || (record.kind === "book" && record.id === bookId));
     const info = readIndexMetadata().scopes.find(s => s.roomId === roomId);
-    return canonical([book, info?.deletion, info?.handoffGeneration, revisions.map(record => canonical(record)).sort(), [...draftCidsForBook(bookId)].sort()]);
+    return canonical([book, info?.deletion, info?.handoffGeneration, revisions.map(record => canonical(record)).sort(), loadReceiptEvents(bookId).map(event => event.id), [...draftCidsForBook(bookId)].sort()]);
   }
   return {
     app: VAULT_APP,

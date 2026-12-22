@@ -1,31 +1,39 @@
-import { expect, it } from "vitest";
-import { buildIssuedReceipt, receiptNumberConflicts } from "../receipts";
-import { getActiveBook, joinBookByRoomId, loadIssuedReceipts, nextReceiptIssueNo, reissueConflictingReceipt, upsertIssuedReceipt } from "../store";
+import { expect, it, vi } from "vitest";
+import { putLegacyReceipt } from "../../testing/legacyReceipts";
+import { legacyReceipt, receiptInput, renderDummyReceipt } from "../../testing/receiptFixtures";
+import { receiptStates } from "../receiptLog";
+import { issueReceipt } from "../receipts";
+import { getActiveBook, joinBookByRoomId, loadLegacyReceipts, loadReceiptEvents } from "../store";
 import { createLedgerSyncStore } from "./ledger";
 
-it("preserves both issued numbers until the later receipt is explicitly reissued", async () => {
+vi.mock("../mistClient", () => ({ storageAdd: async () => "dummy-original" }));
+vi.mock("../receiptSigning", () => ({ receiptSigner: async () => null }));
+
+it("keeps both legacy receipts with a duplicate number and resolves the warning by reissuing the later one", async () => {
   localStorage.clear();
-  const owner = getActiveBook();
-  const input = { amount: 500, payerName: "First member", issueDate: new Date().toISOString().slice(0, 10), note: "Dues", issuerName: "Club" };
-  upsertIssuedReceipt(buildIssuedReceipt(input, nextReceiptIssueNo()));
-  const ownerState = await createLedgerSyncStore(owner.id, owner.roomId).snapshot();
+  const first = getActiveBook();
+  const original = legacyReceipt({ id: "original" });
+  putLegacyReceipt(original);
+  const offline = await createLedgerSyncStore(first.id, first.roomId).snapshot();
 
   localStorage.clear();
-  const guest = joinBookByRoomId(owner.roomId, "Club")!;
-  upsertIssuedReceipt(buildIssuedReceipt({ ...input, payerName: "Second member" }, nextReceiptIssueNo()));
-  await createLedgerSyncStore(guest.id, guest.roomId).apply(ownerState);
+  const second = joinBookByRoomId(first.roomId, "Dummy shared ledger")!;
+  const later = legacyReceipt({ id: "later", payerName: "Second dummy payer", createdAt: "2026-07-17T00:00:00Z" });
+  putLegacyReceipt(later);
+  await createLedgerSyncStore(second.id, first.roomId).apply(offline);
 
-  const receipts = loadIssuedReceipts();
-  expect(receipts).toHaveLength(2);
-  expect(receipts.map(receipt => receipt.issueNo)).toEqual([1, 1]);
-  const conflicts = receiptNumberConflicts(receipts);
-  expect([...conflicts.values()].sort()).toEqual(["later", "original"]);
-  expect(nextReceiptIssueNo()).toBe(2);
-  const original = receipts.find(r => conflicts.get(r.id) === "original")!;
-  const later = receipts.find(r => conflicts.get(r.id) === "later")!;
-  reissueConflictingReceipt(original.id);
-  expect(loadIssuedReceipts()).toEqual(receipts);
-  reissueConflictingReceipt(later.id);
-  expect(loadIssuedReceipts()).toEqual([{ ...later, issueNo: 2 }, original]);
-  expect(nextReceiptIssueNo()).toBe(3);
+  const before = loadReceiptEvents(second.id);
+  expect(receiptStates(before).map(({ receipt, numberConflict }) => [receipt.id, receipt.no, numberConflict])).toEqual([
+    ["later", "0007", "later"], ["original", "0007", "original"],
+  ]);
+  const replacement = await issueReceipt(second.id, {
+    input: receiptInput({ payerName: later.payerName }), replaces: { id: later.id, type: "reissue", reason: "Duplicate number" },
+  }, renderDummyReceipt);
+  expect(replacement.receipt.no).toMatch(/^[0-9A-Z]{5}-0001$/);
+  expect(loadReceiptEvents(second.id)).toEqual(expect.arrayContaining(before));
+  expect(receiptStates(loadReceiptEvents(second.id)).filter(state => state.numberConflict)).toEqual([]);
+  expect(receiptStates(loadReceiptEvents(second.id)).find(state => state.receipt.id === later.id)).toMatchObject({
+    status: "reissued", replacedBy: replacement.receipt.id,
+  });
+  expect(loadLegacyReceipts(second.id)).toEqual(expect.arrayContaining([original, later]));
 });
