@@ -2,6 +2,8 @@
 import path from 'node:path'
 import { defineConfig, loadEnv } from 'vite'
 import preact from '@preact/preset-vite'
+import { contentSecurityPolicy } from './vite-csp.ts'
+import { precompileMcpSchemas } from './vite-mcp-schemas.ts'
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
@@ -29,7 +31,7 @@ export default defineConfig(({ mode }) => {
 
   return {
   base: process.env.VITE_BASE_PATH || '/',
-  plugins: [preact()],
+  plugins: [preact(), precompileMcpSchemas(), contentSecurityPolicy()],
   resolve: { alias, dedupe: ['preact'] },
   optimizeDeps: { exclude: ['@tik-choco/mistlib', '@tik-choco/mistlib-web'] },
   // The dev server refuses to serve files outside the project root

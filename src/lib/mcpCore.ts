@@ -8,6 +8,7 @@
 import type { Account, BookKind, JournalEntry, JournalLine } from "../types";
 import { ALL_STANDARD_CHARTS } from "./chart";
 import { calendarDate, entryDebitTotal, newEntryId, nowIso, validateEntry } from "./journalCore";
+import { booksToolSchemas } from "./mcpSchemas";
 import { incomeStatement, trialBalance } from "./reportsCore";
 
 export type McpScope = "none" | "read" | "write" | "destructive" | "gateway";
@@ -56,16 +57,6 @@ export interface BooksToolsOptions<B extends BookRef> {
   visible?: (book: B) => boolean;
 }
 
-const bookId = { type: "string", minLength: 1, description: "Book ID from list_books." };
-const date = { type: "string", minLength: 10, maxLength: 10, description: "Calendar date in YYYY-MM-DD format." };
-const yen = { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
-const lineSchema = {
-  type: "object",
-  properties: { accountId: { type: "string", minLength: 1 }, debit: yen, credit: yen },
-  required: ["accountId", "debit", "credit"],
-  additionalProperties: false,
-};
-
 /** Resolve an id in a book's accounts, falling back to every standard chart (old data / cross-book display). */
 export function accountResolver(accounts: Account[]): (id: string) => Account | undefined {
   return (id) => {
@@ -91,7 +82,7 @@ export function createBooksTools<B extends BookRef>(data: BooksData<B>, options:
     {
       name: "list_books",
       description: "List books and the currently selected book.",
-      inputSchema: { type: "object", additionalProperties: false },
+      inputSchema: booksToolSchemas.list_books,
       annotations: { readOnlyHint: true, destructiveHint: false },
       bookScoped: false,
       run() {
@@ -103,7 +94,7 @@ export function createBooksTools<B extends BookRef>(data: BooksData<B>, options:
     {
       name: "list_accounts",
       description: "List accounts for a book. Archived accounts cannot be used in new entries.",
-      inputSchema: { type: "object", properties: { bookId }, required: ["bookId"], additionalProperties: false },
+      inputSchema: booksToolSchemas.list_accounts,
       annotations: { readOnlyHint: true, destructiveHint: false },
       bookScoped: true,
       run: (args) => ({ accounts: data.accountsOf(requireBook(args.bookId)) }),
@@ -111,15 +102,7 @@ export function createBooksTools<B extends BookRef>(data: BooksData<B>, options:
     {
       name: "add_journal_entry",
       description: "Add a balanced journal entry in whole yen. Each line has one positive side and one zero side. Requires write access to the book.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          bookId, date, description: { type: "string", maxLength: 500 },
-          lines: { type: "array", minItems: 2, maxItems: 20, items: lineSchema },
-        },
-        required: ["bookId", "date", "description", "lines"],
-        additionalProperties: false,
-      },
+      inputSchema: booksToolSchemas.add_journal_entry,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       bookScoped: true,
       run(args) {
@@ -145,16 +128,7 @@ export function createBooksTools<B extends BookRef>(data: BooksData<B>, options:
     {
       name: "list_journal_entries",
       description: "List journal entries for a book, newest first, optionally filtered by date range (inclusive) or account. Returns the total match count before the limit. Read access is enough.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          bookId, from: date, to: date,
-          accountId: { type: "string", minLength: 1, description: "Only entries with a line on this account." },
-          limit: { type: "integer", minimum: 1, maximum: 500, default: 100 },
-        },
-        required: ["bookId"],
-        additionalProperties: false,
-      },
+      inputSchema: booksToolSchemas.list_journal_entries,
       annotations: { readOnlyHint: true, destructiveHint: false },
       bookScoped: true,
       run(args) {
@@ -175,17 +149,7 @@ export function createBooksTools<B extends BookRef>(data: BooksData<B>, options:
     {
       name: "update_journal_entry",
       description: "Edit an existing journal entry; only the given fields change (an empty memo removes it). Overwrites recorded data, but the change can be undone from the app's activity list while the entry is unchanged. Requires edit/delete permission for the book.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          bookId, entryId: { type: "string", minLength: 1, description: "Entry ID from list_journal_entries." }, date,
-          description: { type: "string", maxLength: 500 },
-          memo: { type: "string", maxLength: 2000 },
-          lines: { type: "array", minItems: 2, maxItems: 20, items: lineSchema },
-        },
-        required: ["bookId", "entryId"],
-        additionalProperties: false,
-      },
+      inputSchema: booksToolSchemas.update_journal_entry,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
       bookScoped: true,
       run(args) {
@@ -215,12 +179,7 @@ export function createBooksTools<B extends BookRef>(data: BooksData<B>, options:
     {
       name: "delete_journal_entry",
       description: "Delete a journal entry. The deletion can be undone from the app's activity list. Requires edit/delete permission for the book.",
-      inputSchema: {
-        type: "object",
-        properties: { bookId, entryId: { type: "string", minLength: 1, description: "Entry ID from list_journal_entries." } },
-        required: ["bookId", "entryId"],
-        additionalProperties: false,
-      },
+      inputSchema: booksToolSchemas.delete_journal_entry,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
       bookScoped: true,
       run(args) {
@@ -234,12 +193,7 @@ export function createBooksTools<B extends BookRef>(data: BooksData<B>, options:
     {
       name: "get_report",
       description: "Get a trial balance with account balances, or an income statement. Dates are inclusive. Amounts are in whole yen.",
-      inputSchema: {
-        type: "object",
-        properties: { bookId, from: date, to: date, report: { enum: ["trial_balance", "income_statement"] } },
-        required: ["bookId", "report"],
-        additionalProperties: false,
-      },
+      inputSchema: booksToolSchemas.get_report,
       annotations: { readOnlyHint: true, destructiveHint: false },
       bookScoped: true,
       run(args) {

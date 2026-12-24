@@ -121,6 +121,9 @@ await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve))
 cleanup.push(() => { site.close(); site.closeAllConnections() })
 const app = `http://localhost:${site.address().port}/`
 
+// What the page's Content-Security-Policy (vite-csp.ts) blocked. Each test that opens the app expects nothing.
+const blocked = []
+
 let browser
 cleanup.push(() => browser?.close())
 async function openApp(storage) {
@@ -134,6 +137,7 @@ async function openApp(storage) {
     for (const [key, value] of Object.entries({ e2e: '1', 'tc-books:onboarding-done': '1', 'tc-books:locale': 'en', ...entries })) localStorage.setItem(key, value)
   }, storage)
   const page = await context.newPage()
+  page.on('console', (message) => { if (/Content Security Policy/i.test(message.text())) blocked.push(message.text()) })
   page.on('pageerror', (error) => console.error('page error:', error.message))
   if (process.env.E2E_DEBUG) page.on('console', (message) => console.error('[app]', message.text()))
   await page.goto(`${app}#/journal`)
@@ -214,6 +218,7 @@ test('the web app, the CLI and MCP share the same books through MISTL', { skip, 
   await page.getByText('MCP lunch (edited)').waitFor({ timeout: 120_000 })
   await until(async () => (await page.getByText('CLI groceries').count()) === 0, 'the deletion in the app', 120_000)
   agent.close()
+  assert.deepEqual(blocked, [])
   await page.context().close()
 })
 
@@ -349,5 +354,6 @@ test('an MCP client reaches the app through the mistl gateway, within the scopes
   await page.getByText('Gateway taxi').waitFor({ timeout: 60_000 })
   assert.equal(await page.getByText('Changed by the agent').count(), 0)
   agent.close()
+  assert.deepEqual(blocked, [])
   await page.context().close()
 })
