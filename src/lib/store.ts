@@ -44,6 +44,8 @@ const LEGACY_ENTRIES_KEY = "tc-books:journal-v1";
 const LEGACY_ACCOUNTS_KEY = "tc-books:accounts-v1";
 const LEGACY_DRAFTS_KEY = "tc-books:receipt-drafts-v1";
 const MCP_JOURNAL_HISTORY_PREFIX = "tc-books:mcp-journal-history-v1:";
+/** Versions of entries that a change from another device replaced or deleted (see ReplacedEntry). */
+const REPLACED_ENTRIES_PREFIX = "tc-books:journal-replaced-v1:";
 const BOOKS_KEY = "tc-books:books-v1";
 const CHANGE_EVENT = "tc-books-data-changed";
 
@@ -64,6 +66,9 @@ function entriesKey(bookId: string): string {
 }
 function mcpHistoryKey(book: Book): string {
   return MCP_JOURNAL_HISTORY_PREFIX + JSON.stringify([book.id, book.createdAt]);
+}
+function replacedEntriesKey(bookId: string): string {
+  return REPLACED_ENTRIES_PREFIX + bookId;
 }
 function accountsKey(bookId: string): string {
   return `${LEGACY_ACCOUNTS_KEY}:${bookId}`;
@@ -534,6 +539,104 @@ export function loadMcpJournalHistory(book: Book) {
   return history.map((change, index) => ({ ...change, index, canUndo: canUndoMcpChange(change, entries.get(change.entry.id)) })).reverse();
 }
 
+/**
+ * An entry as it was before a synced change replaced or deleted it. Syncing keeps only the newest version of an
+ * entry, so when two devices edit the same one, this is where the other edit survives. The history stays on this
+ * device: older versions of the app reject a synced state that has a record kind they do not know.
+ */
+export interface ReplacedEntry {
+  entry: JournalEntry;
+  /** When this device received the change. */
+  at: string;
+}
+
+const MAX_REPLACED_ENTRIES = 1000;
+const MAX_REPLACED_CHARS = 512 * 1024;
+
+function readReplacedEntries(bookId: string): ReplacedEntry[] {
+  try {
+    const items: unknown = JSON.parse(localStorage.getItem(replacedEntriesKey(bookId)) ?? "[]");
+    if (!Array.isArray(items)) return [];
+    return items.flatMap(item => {
+      const entry = sanitizeEntry(item?.entry);
+      return entry ? [{ entry, at: typeof item.at === "string" ? item.at : "" }] : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** The entry without its update time. sanitizeEntry fixes the key order, so equal content gives equal text. */
+function entryContent(entry: JournalEntry): string {
+  return JSON.stringify({ ...sanitizeEntry(entry), updatedAt: "" });
+}
+
+/** Oldest first. A version that is already there moves to the end. The oldest ones go when there are too many. */
+function addReplacedEntries(items: ReplacedEntry[], added: ReplacedEntry[]): ReplacedEntry[] {
+  const byContent = new Map<string, ReplacedEntry>();
+  for (const item of [...items, ...added]) {
+    const content = entryContent(item.entry);
+    byContent.delete(content);
+    byContent.set(content, item);
+  }
+  let chars = 0;
+  const newest = [...byContent.values()].slice(-MAX_REPLACED_ENTRIES).reverse();
+  const end = newest.findIndex(item => (chars += JSON.stringify(item).length + 1) > MAX_REPLACED_CHARS);
+  return (end < 0 ? newest : newest.slice(0, Math.max(1, end))).reverse();
+}
+
+function writeReplacedEntries(bookId: string, items: ReplacedEntry[]): void {
+  if (items.length) localStorage.setItem(replacedEntriesKey(bookId), JSON.stringify(items));
+  else localStorage.removeItem(replacedEntriesKey(bookId));
+}
+
+/** Compares the journals before and after a sync wrote them. Call inside withStorageRollback. */
+function keepReplacedEntries(books: Book[], before: ReadonlyMap<string, JournalEntry[]>): void {
+  const current = ensureRegistry().books;
+  const at = nowIso();
+  for (const [bookId, entries] of before) {
+    // Two local copies of one ledger are combined into one of them.
+    const roomId = books.find(book => book.id === bookId)?.roomId;
+    const target = current.find(book => book.id === bookId) ?? current.find(book => book.roomId === roomId);
+    if (!target) continue; // The whole book was deleted.
+    const contents = new Set(readEntriesRaw(target.id).map(entryContent));
+    const lost = entries.filter(entry => !contents.has(entryContent(entry))).map(entry => ({ entry, at }));
+    const moved = target.id === bookId ? [] : readReplacedEntries(bookId);
+    if (lost.length || moved.length) writeReplacedEntries(target.id, addReplacedEntries(moved, [...readReplacedEntries(target.id), ...lost]));
+    if (moved.length) writeReplacedEntries(bookId, []);
+  }
+}
+
+/** Newest first. `deleted` tells whether the entry is no longer in the journal. */
+export function loadReplacedEntries(bookId = getActiveBookId()): Array<ReplacedEntry & { deleted: boolean }> {
+  const items = readReplacedEntries(bookId);
+  if (!items.length) return [];
+  const ids = new Set(readEntriesRaw(bookId).map(entry => entry.id));
+  return items.map(item => ({ ...item, deleted: !ids.has(item.entry.id) })).reverse();
+}
+
+function withoutReplacedEntry(bookId: string, { entry }: ReplacedEntry): ReplacedEntry[] {
+  const content = entryContent(entry);
+  return readReplacedEntries(bookId).filter(item => entryContent(item.entry) !== content);
+}
+
+/** Makes this version the current one, here and on the synced devices. The version it replaces is kept in turn. */
+export function restoreReplacedEntry(bookId: string, item: ReplacedEntry): boolean {
+  const entries = readEntriesRaw(bookId);
+  const current = entries.find(entry => entry.id === item.entry.id);
+  const at = nowIso();
+  const restored = { ...item.entry, updatedAt: at };
+  const rest = withoutReplacedEntry(bookId, item);
+  const changes = current && entryContent(current) !== entryContent(restored) ? addReplacedEntries(rest, [{ entry: current, at }]) : rest;
+  return persistEntries(bookId, current ? entries.map(entry => entry === current ? restored : entry) : [...entries, restored],
+    { key: replacedEntriesKey(bookId), changes });
+}
+
+export function dismissReplacedEntry(bookId: string, item: ReplacedEntry): void {
+  writeReplacedEntries(bookId, withoutReplacedEntry(bookId, item));
+  notifyChanged("vault"); // Nothing to sync: the history is local.
+}
+
 /** Receipts and the journal must agree, so an entry of a receipt cannot be deleted or change its date or total. */
 function breaksReceipt(bookId: string, before: JournalEntry[], after: JournalEntry[]): boolean {
   const linked = linkedEntries(loadReceiptEvents(bookId));
@@ -551,7 +654,7 @@ export function receiptNoOfEntry(entryId: string, bookId = getActiveBookId()): s
   return linkedEntries(loadReceiptEvents(bookId)).get(entryId) ?? null;
 }
 
-function persistEntries(bookId: string, entries: JournalEntry[], history?: { key: string; changes: McpJournalChange[] }): boolean {
+function persistEntries(bookId: string, entries: JournalEntry[], history?: { key: string; changes: McpJournalChange[] | ReplacedEntry[] }): boolean {
   try {
     const before = readEntriesRaw(bookId);
     if (breaksReceipt(bookId, before, entries)) return false;
@@ -1020,6 +1123,7 @@ export function subscribeBooks(cb: () => void): () => void {
       event.key === BOOKS_KEY || event.key === INDEX_META_KEY ||
       event.key.startsWith(LEGACY_ENTRIES_KEY) ||
       event.key.startsWith(MCP_JOURNAL_HISTORY_PREFIX) ||
+      event.key.startsWith(REPLACED_ENTRIES_PREFIX) ||
       event.key.startsWith(LEGACY_ACCOUNTS_KEY) ||
       event.key.startsWith(LEGACY_DRAFTS_KEY) ||
       event.key.startsWith(VAULT_PART_PREFIX) ||
@@ -1261,7 +1365,7 @@ export function deleteBook(id: string): void {
   const oldIssuer = safeGetItem(receiptIssuerKey(id)) === null ? [] : [{ id: "issuer", value: readReceiptIssuerNameRaw(id) }];
   try {
     const historyKey = mcpHistoryKey(book);
-    const keys = [BOOKS_KEY, INDEX_META_KEY, entriesKey(id), accountsKey(id), draftsKey(id), receiptIssuerKey(id), historyKey];
+    const keys = [BOOKS_KEY, INDEX_META_KEY, entriesKey(id), accountsKey(id), draftsKey(id), receiptIssuerKey(id), historyKey, replacedEntriesKey(id)];
     withStorageRollback(keys, () => {
       if (!persistRegistry({ v: 1, books, activeBookId })) throw new Error("Failed to update books registry");
       const deletion = readMetadata().records.find(r => r.kind === "book" && r.id === id && r.deleted)!;
@@ -1270,6 +1374,7 @@ export function deleteBook(id: string): void {
       writeIndexMetadata(meta);
       localStorage.removeItem(entriesKey(id));
       localStorage.removeItem(historyKey);
+      localStorage.removeItem(replacedEntriesKey(id));
       localStorage.removeItem(accountsKey(id));
       localStorage.removeItem(draftsKey(id));
       localStorage.removeItem(receiptIssuerKey(id));
@@ -1606,7 +1711,9 @@ export async function prepareVaultStore(
     });
     // The receipt log only grows, so it is written apart from the collections that are replaced.
     const logs = ids.filter(id => byId.get(id)?.receiptEvents.length);
-    withStorageRollback([...order.map(([key]) => key), ...logs.flatMap(id => [receiptEventsKey(id), receiptDeviceKey(id)])], () => {
+    const entriesBefore = new Map(ids.map(id => [id, readEntriesRaw(id)]));
+    const replacedKeys = [...new Set([...ids, ...registry.books.map(book => book.id), ...data.books.map(book => book.id)])].map(replacedEntriesKey);
+    withStorageRollback([...order.map(([key]) => key), ...replacedKeys, ...logs.flatMap(id => [receiptEventsKey(id), receiptDeviceKey(id)])], () => {
       for (const id of logs) writeReceiptEvents(id, byId.get(id)!.receiptEvents);
       for (const [key, planned] of order) {
         // Each collection's revision check and write share one synchronous block.
@@ -1662,6 +1769,7 @@ export async function prepareVaultStore(
         if (value === null) localStorage.removeItem(key);
         else localStorage.setItem(key, value);
       }
+      keepReplacedEntries(registry.books, entriesBefore);
       for (const revision of readMetadata().records) {
         // A local tombstone survives even if the incoming snapshot omitted it.
         const key = recordKey(revision);

@@ -11,3 +11,11 @@ When ledger backups are enabled, you can stop sharing or delete the ledger once 
 If you change the backup destination, your personal backup continues to point to the previous destination until the ledger is saved to the new one. The device that stopped sharing cannot rejoin using the original ledger ID or invite link.
 
 If you share a ledger that has issued receipts, update the app and the CLI on every device. Older versions do not receive the receipt history and fail to load a vault that contains it (journal entries still sync peer to peer).
+
+## When several devices change the same entry
+
+When two devices change or delete the same journal entry, the last action is applied on every device. The earlier version stays on the device that had it. To bring it back, open "Entries replaced by another device" at the bottom of the journal. The restored version is then applied on the other devices too.
+
+- The history also includes ordinary changes and deletions made on another device, not only conflicts.
+- The history is stored on that device only. Backups and exported files do not contain it.
+- Each ledger keeps its newest 1,000 versions, or fewer if they are large. Deleting a ledger also deletes its history on that device.

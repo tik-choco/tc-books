@@ -6,6 +6,7 @@ import { deleteEntry, loadEntries, receiptNoOfEntry, subscribeBooks } from "../l
 import { accountById, accountDisplayName } from "../lib/accounts";
 import { todayYmd } from "../lib/journal";
 import { EntryEditor } from "../components/EntryEditor";
+import { ReplacedEntries } from "../components/ReplacedEntries";
 import { FirstTransactionEmptyState } from "../components/FirstTransactionEmptyState";
 import { ReceiptImportButton } from "../components/ReceiptImport";
 import { useLocale } from "../lib/locale";
@@ -223,6 +224,7 @@ export function JournalView({ focusEntryId }: { focusEntryId?: string }): JSX.El
             </table>
           </div>
         )}
+        <ReplacedEntries />
       </div>
 
       {editor ? (

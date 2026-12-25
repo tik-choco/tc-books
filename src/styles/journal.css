@@ -290,6 +290,61 @@
   color: var(--text-subtle);
 }
 
+/* --- Versions replaced by a sync --------------------------------------- */
+
+.jv-replaced {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+}
+
+.jv-replaced summary {
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.jv-replaced > p {
+  margin: var(--space-2) 0;
+  font-size: 0.88rem;
+  color: var(--text-subtle);
+}
+
+.jv-replaced ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.jv-replaced li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--border);
+}
+
+.jv-replaced-body {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.jv-btn-plain {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.jv-btn-plain:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
 /* ============================================================
    EntryEditor modal
    ============================================================ */
