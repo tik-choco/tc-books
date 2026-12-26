@@ -110,6 +110,30 @@ it("moves an old record under the same DID and deletes its blocks, the chunk fir
   expect(files.size).toBe(0);
 });
 
+it.each(["blocks", "copy"])("does not date an old key from the %s as new when its creation time is missing", async source => {
+  const { createdAt: _createdAt, ...old } = await createDidIdentity();
+  if (source === "blocks") storeBlocks(old);
+  else localStorage.setItem("tc-chat-did-identity-v1", JSON.stringify(old));
+  const expected = { ...old, createdAt: "1970-01-01T00:00:00.000Z" };
+  expect(await resolveSharedIdentity()).toEqual(expected);
+  expect(stored()).toEqual(expected);
+  expect(mirror()).toEqual(expected);
+});
+
+it("signs with the new identity after the shared one was replaced and the page reloaded", async () => {
+  const signerAfterLoad = async () => {
+    vi.resetModules();
+    return (await import("./receiptSigning")).receiptSigner();
+  };
+  const old = await resolveSharedIdentity();
+  expect((await signerAfterLoad())?.did).toBe(old?.did);
+  const replacement = await createDidIdentity();
+  kv.set(SHARED_IDENTITY_KV_KEY, encode(replacement));
+  expect((await signerAfterLoad())?.did).toBe(replacement.did);
+  // This app's copy of the old key is gone too.
+  expect(mirror()).toEqual(replacement);
+});
+
 it("moves an old record at startup, and creates nothing when there is none", async () => {
   await moveOldSharedIdentity();
   expect(kv.size).toBe(0);

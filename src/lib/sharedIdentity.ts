@@ -5,7 +5,7 @@
 // Every tc-* app on this origin uses the same keys.
 
 import {
-  createDidIdentity, DEFAULT_LEGACY_KEYS, getStoredDidIdentity, parseStoredDidIdentity, SHARED_IDENTITY_CID_KEY, type DidIdentity,
+  createDidIdentity, DEFAULT_LEGACY_KEYS, parseStoredDidIdentity, SHARED_IDENTITY_CID_KEY, type DidIdentity,
 } from "@tik-choco/mistseed/identity";
 import { deleteLocalFile, readLocalFile } from "./localBlocks";
 import { getNode, storageKvGet, storageKvSet } from "./mistClient";
@@ -14,8 +14,9 @@ export const SHARED_IDENTITY_KV_KEY = "tc-shared-did-identity-v1";
 /** What SHARED_IDENTITY_CID_KEY holds now. Earlier versions kept the CID of the record there. */
 export const SHARED_IDENTITY_POINTER = `kv:${SHARED_IDENTITY_KV_KEY}`;
 
-const APP = "tc-books";
-const MIRROR_KEY = `${APP}-did-identity-v1`;
+const MIRROR_KEY = "tc-books-did-identity-v1";
+/** For a record without a creation time. The parser would fill in the current time and make an old key look new. */
+const UNKNOWN_CREATED_AT = new Date(0).toISOString();
 const DEADLINE_MS = 5000;
 
 const readPointer = () => localStorage.getItem(SHARED_IDENTITY_CID_KEY)?.trim() || null;
@@ -31,10 +32,19 @@ async function withDeadline<T>(operation: Promise<T>): Promise<T> {
   }
 }
 
+function parse(raw: string | null): DidIdentity | undefined {
+  const identity = parseStoredDidIdentity(raw);
+  if (!identity || !raw) return undefined;
+  return typeof JSON.parse(raw).createdAt === "string" ? identity : { ...identity, createdAt: UNKNOWN_CREATED_AT };
+}
+
+const parseBytes = (bytes: Uint8Array) => parse(new TextDecoder().decode(bytes));
+
 /** The copy that this app, or else another app, keeps in localStorage. */
 function storedCopy(): DidIdentity | undefined {
-  const apps = [APP, ...DEFAULT_LEGACY_KEYS.map(key => key.replace(/-did-identity-v1$/, ""))];
-  return apps.map(app => getStoredDidIdentity({ app })).find(Boolean);
+  try {
+    return [MIRROR_KEY, ...DEFAULT_LEGACY_KEYS].map(key => parse(localStorage.getItem(key))).find(Boolean);
+  } catch { return undefined; /* localStorage is blocked. */ }
 }
 
 function writeMirror(identity: DidIdentity): void {
@@ -43,20 +53,18 @@ function writeMirror(identity: DidIdentity): void {
   } catch { /* Best effort: the shared record remains. */ }
 }
 
-const parse = (bytes: Uint8Array) => parseStoredDidIdentity(new TextDecoder().decode(bytes));
-
 /** Undefined only when there is no record. Anything unreadable throws, because an empty store gets written to. */
 async function readShared(): Promise<DidIdentity | undefined> {
   const bytes = await withDeadline(storageKvGet(SHARED_IDENTITY_KV_KEY));
   if (!bytes) return undefined;
-  const identity = parse(bytes);
+  const identity = parseBytes(bytes);
   if (!identity) throw new Error("The shared identity record is not readable");
   return identity;
 }
 
 async function readOldRecord(cid: string): Promise<DidIdentity | undefined> {
   const bytes = await withDeadline(readLocalFile(cid));
-  return bytes && parse(bytes);
+  return bytes && parseBytes(bytes);
 }
 
 /** Points the apps at the key-value store, then deletes the blocks of the old record. */
