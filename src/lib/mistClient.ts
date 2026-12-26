@@ -13,6 +13,8 @@ import {
   EVENT_RAW,
   storage_add,
   storage_get,
+  storage_kv_get,
+  storage_kv_set,
   type MediaEventPayload,
 } from "@tik-choco/mistlib-web";
 
@@ -112,4 +114,16 @@ export function storageAdd(bytes: Uint8Array): Promise<string> {
 /** Fetches bytes previously uploaded via storageAdd (or storage_add), by CID. */
 export function storageGet(cid: string): Promise<Uint8Array> {
   return storage_get(cid);
+}
+
+/** Reads a value of the key-value store. Unlike storageAdd's blocks, it stays on this origin and peers cannot read it. */
+export async function storageKvGet(key: string): Promise<Uint8Array | undefined> {
+  await getNode();
+  return storage_kv_get(key);
+}
+
+/** Writes a value of the key-value store, which peers cannot read. */
+export async function storageKvSet(key: string, bytes: Uint8Array): Promise<void> {
+  await getNode();
+  return storage_kv_set(key, bytes);
 }
