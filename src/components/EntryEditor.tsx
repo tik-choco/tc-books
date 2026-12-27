@@ -1,13 +1,15 @@
 // 仕訳エディタモーダル（新規/編集共通）。JournalView から entry=null(新規) または
-// 既存 JournalEntry(編集) を渡して開く。保存時は validateEntry() でエラーがあれば
-// 日本語メッセージを表示し、無ければ upsertEntry() して onClose() する。
+// 既存 JournalEntry(編集) を渡して開く。保存時は entryIssues() でエラーがあれば
+// 表示言語のメッセージを表示し、無ければ upsertEntry() して onClose() する。
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { Plus, Save, Sparkles, Trash2, X } from "lucide-preact";
 import type { Account, AccountType, JournalEntry, JournalLine } from "../types";
-import { accountDisplayName, activeAccounts } from "../lib/accounts";
+import { accountById, accountDisplayName, activeAccounts } from "../lib/accounts";
 import { useLocale } from "../lib/locale";
-import { newEntryId, nowIso, todayYmd, validateEntry } from "../lib/journal";
+import { entryIssueText, type EntryIssue } from "../lib/entryIssues";
+import { entryIssues, newEntryId, nowIso, todayYmd } from "../lib/journal";
+import { messages } from "../lib/messages";
 import { fill, RECEIPT_MESSAGES } from "../lib/receiptMessages";
 import { receiptNoOfEntry, upsertEntry } from "../lib/store";
 import { suggestEntry } from "../lib/suggest";
@@ -20,13 +22,16 @@ interface DraftLine {
 }
 
 const TYPE_ORDER: AccountType[] = ["asset", "liability", "equity", "revenue", "expense"];
-const TYPE_LABEL: Record<AccountType, string> = {
-  asset: "資産",
-  liability: "負債",
-  equity: "純資産",
-  revenue: "収益",
-  expense: "費用",
-};
+const TYPE_LABEL = {
+  asset: "assets",
+  liability: "liabilities",
+  equity: "equity",
+  revenue: "revenue",
+  expense: "expenses",
+} as const satisfies Record<AccountType, keyof typeof messages.ja>;
+
+/** 文言ではなく種類で持ち、表示言語が変わっても表示時の言語で出す */
+type EditorError = EntryIssue | { code: "descriptionRequired" | "entrySaveFailed" } | { code: "entryLocked"; no: string };
 
 function initialLines(entry: JournalEntry | null, accounts: Account[]): DraftLine[] {
   if (entry && entry.lines.length > 0) {
@@ -55,6 +60,7 @@ export function EntryEditor(props: {
 }): JSX.Element {
   const { entry, onClose, onDelete } = props;
   const locale = useLocale();
+  const t = messages[locale];
   const isNew = entry === null;
 
   const accounts = useMemo(() => activeAccounts(), []);
@@ -62,20 +68,20 @@ export function EntryEditor(props: {
     () =>
       TYPE_ORDER.map((type) => ({
         type,
-        label: TYPE_LABEL[type],
+        label: t[TYPE_LABEL[type]],
         accounts: accounts.filter((a) => a.type === type),
       })).filter((g) => g.accounts.length > 0),
-    [accounts],
+    [accounts, t],
   );
 
   const [date, setDate] = useState(entry?.date ?? todayYmd());
   const [description, setDescription] = useState(entry?.description ?? "");
   const [memo, setMemo] = useState(entry?.memo ?? "");
   const [lines, setLines] = useState<DraftLine[]>(() => initialLines(entry, accounts));
-  const [errors, setErrors] = useState<string[]>([]);
+  const [errors, setErrors] = useState<EditorError[]>([]);
   const [aiText, setAiText] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<{ detail: string } | "noAccounts" | null>(null);
   const pointerDownOnOverlay = useRef(false);
 
   useEffect(() => {
@@ -143,10 +149,10 @@ export function EntryEditor(props: {
         });
       }
       if (noAccounts) {
-        setAiError("科目を推定できませんでした。読み取れた項目のみ反映したので、科目は手動で選択してください");
+        setAiError("noAccounts");
       }
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : String(err));
+      setAiError({ detail: err instanceof Error ? err.message : String(err) });
     } finally {
       setAiLoading(false);
     }
@@ -173,8 +179,8 @@ export function EntryEditor(props: {
       updatedAt: now,
     };
 
-    const nextErrors = validateEntry(candidate);
-    if (!description.trim()) nextErrors.push("摘要を入力してください");
+    const nextErrors: EditorError[] = entryIssues(candidate, accountById);
+    if (!description.trim()) nextErrors.push({ code: "descriptionRequired" });
     if (nextErrors.length > 0) {
       setErrors(nextErrors);
       return;
@@ -182,10 +188,22 @@ export function EntryEditor(props: {
 
     if (!upsertEntry(candidate)) {
       const no = receiptNoOfEntry(candidate.id);
-      setErrors([no === null ? "仕訳を保存できませんでした" : fill(RECEIPT_MESSAGES[locale].entryLocked, { no })]);
+      setErrors([no === null ? { code: "entrySaveFailed" } : { code: "entryLocked", no }]);
       return;
     }
     onClose();
+  }
+
+  function errorText(error: EditorError): string {
+    switch (error.code) {
+      case "descriptionRequired":
+      case "entrySaveFailed":
+        return t[error.code];
+      case "entryLocked":
+        return fill(RECEIPT_MESSAGES[locale].entryLocked, { no: error.no });
+      default:
+        return entryIssueText(error, locale);
+    }
   }
 
   return (
@@ -203,12 +221,12 @@ export function EntryEditor(props: {
         class="ee-panel"
         role="dialog"
         aria-modal="true"
-        aria-label={isNew ? "新規仕訳" : "仕訳を編集"}
+        aria-label={isNew ? t.newEntry : t.editEntry}
         onClick={(e) => e.stopPropagation()}
       >
         <div class="ee-header">
-          <h2 class="ee-title">{isNew ? "新規仕訳" : "仕訳を編集"}</h2>
-          <button type="button" class="ee-close" onClick={onClose} title="閉じる" aria-label="閉じる">
+          <h2 class="ee-title">{isNew ? t.newEntry : t.editEntry}</h2>
+          <button type="button" class="ee-close" onClick={onClose} title={t.close} aria-label={t.close}>
             <X size={18} />
           </button>
         </div>
@@ -219,7 +237,8 @@ export function EntryEditor(props: {
               <input
                 class="ee-ai-input"
                 value={aiText}
-                placeholder="例: 昨日セブンでコーヒー300円を現金で"
+                placeholder={t.aiEntryExample}
+                aria-label={t.aiEntry}
                 onInput={(e) => setAiText(e.currentTarget.value)}
                 disabled={aiLoading}
               />
@@ -229,42 +248,42 @@ export function EntryEditor(props: {
                 disabled={!aiText.trim() || aiLoading}
                 onClick={handleAiSuggest}
               >
-                <Sparkles size={14} /> AIで入力
+                <Sparkles size={14} /> {t.aiEntry}
               </button>
             </div>
-            {aiLoading ? <p class="ee-ai-status">AIが考えています…</p> : null}
-            {aiError ? <p class="ee-ai-error">{aiError}</p> : null}
+            {aiLoading ? <p class="ee-ai-status">{t.aiEntryLoading}</p> : null}
+            {aiError ? <p class="ee-ai-error">{aiError === "noAccounts" ? t.aiEntryNoAccounts : aiError.detail}</p> : null}
           </div>
 
           <div class="ee-field-row">
             <label class="ee-field">
-              <span>日付</span>
+              <span>{t.date}</span>
               <input type="date" value={date} onInput={(e) => setDate(e.currentTarget.value)} />
             </label>
             <label class="ee-field ee-field--grow">
-              <span>摘要</span>
+              <span>{t.description}</span>
               <input
                 value={description}
-                placeholder="例: スーパーで食料品購入"
+                placeholder={t.descriptionExample}
                 onInput={(e) => setDescription(e.currentTarget.value)}
               />
             </label>
           </div>
 
           <label class="ee-field">
-            <span>メモ</span>
+            <span>{t.memo}</span>
             <textarea
               rows={2}
               value={memo}
-              placeholder="任意"
+              placeholder={t.optional}
               onInput={(e) => setMemo(e.currentTarget.value)}
             />
           </label>
 
           <div class="ee-lines-head">
-            <span>仕訳行</span>
+            <span>{t.entryLines}</span>
             <button type="button" class="ee-btn ee-btn-ghost" onClick={addLine}>
-              <Plus size={14} /> 行を追加
+              <Plus size={14} /> {t.addLine}
             </button>
           </div>
 
@@ -273,6 +292,7 @@ export function EntryEditor(props: {
               <div class="ee-line" key={i}>
                 <select
                   class="ee-line-account"
+                  aria-label={t.account}
                   value={line.accountId}
                   onChange={(e) => updateLine(i, { accountId: e.currentTarget.value })}
                 >
@@ -291,7 +311,8 @@ export function EntryEditor(props: {
                   type="number"
                   min={0}
                   step={1}
-                  placeholder="借方"
+                  placeholder={t.debit}
+                  aria-label={t.debit}
                   value={line.debit}
                   onInput={(e) => setDebit(i, e.currentTarget.value)}
                 />
@@ -300,7 +321,8 @@ export function EntryEditor(props: {
                   type="number"
                   min={0}
                   step={1}
-                  placeholder="貸方"
+                  placeholder={t.credit}
+                  aria-label={t.credit}
                   value={line.credit}
                   onInput={(e) => setCredit(i, e.currentTarget.value)}
                 />
@@ -309,8 +331,8 @@ export function EntryEditor(props: {
                   class="ee-line-remove"
                   disabled={lines.length <= 1}
                   onClick={() => removeLine(i)}
-                  title="行を削除"
-                  aria-label="行を削除"
+                  title={t.removeLine}
+                  aria-label={t.removeLine}
                 >
                   <Trash2 size={14} />
                 </button>
@@ -320,15 +342,15 @@ export function EntryEditor(props: {
 
           <div class="ee-totals">
             <div class="ee-totals-item">
-              <span>借方合計</span>
+              <span>{t.totalDebit}</span>
               <span class="num">¥{debitTotal.toLocaleString("ja-JP")}</span>
             </div>
             <div class="ee-totals-item">
-              <span>貸方合計</span>
+              <span>{t.totalCredit}</span>
               <span class="num">¥{creditTotal.toLocaleString("ja-JP")}</span>
             </div>
             <div class={`ee-totals-item ee-totals-diff${diff !== 0 ? " ee-totals-diff--bad" : ""}`}>
-              <span>差額</span>
+              <span>{t.difference}</span>
               <span class="num">¥{diff.toLocaleString("ja-JP")}</span>
             </div>
           </div>
@@ -336,7 +358,7 @@ export function EntryEditor(props: {
           {errors.length > 0 ? (
             <ul class="ee-errors">
               {errors.map((e, i) => (
-                <li key={i}>{e}</li>
+                <li key={i}>{errorText(e)}</li>
               ))}
             </ul>
           ) : null}
@@ -345,17 +367,17 @@ export function EntryEditor(props: {
         <div class="ee-footer">
           {onDelete ? (
             <button type="button" class="ee-btn ee-btn-danger" onClick={onDelete}>
-              <Trash2 size={15} /> 削除
+              <Trash2 size={15} /> {t.delete}
             </button>
           ) : (
             <span />
           )}
           <div class="ee-footer-right">
             <button type="button" class="ee-btn ee-btn-ghost" onClick={onClose}>
-              キャンセル
+              {t.cancel}
             </button>
             <button type="button" class="ee-btn ee-btn-primary" onClick={handleSave}>
-              <Save size={15} /> 保存
+              <Save size={15} /> {t.save}
             </button>
           </div>
         </div>

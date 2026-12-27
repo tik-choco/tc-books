@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { BookKind } from "../types";
 import { standardAccountsFor } from "./accounts";
+import { ENTRY_ISSUE_MESSAGES } from "./entryIssues";
 import { AI_MESSAGES } from "./llmMessages";
 import { resolveLocale, settingsMessages } from "./locale";
 import { accountLabels, messages } from "./messages";
@@ -27,6 +28,7 @@ it.each([
   ["Settings messages", settingsMessages],
   ["quick entry messages", quickEntryMessages],
   ["AI messages", AI_MESSAGES],
+  ["entry issue messages", ENTRY_ISSUE_MESSAGES],
   ["Books MCP settings labels", booksMcpLabels],
 ])("%s have the same keys in ja, en and zh-CN", (_name, dictionary) => {
   const japaneseKeys = Object.keys(dictionary.ja).sort();

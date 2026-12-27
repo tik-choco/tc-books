@@ -11,6 +11,7 @@ export {
   calendarDate,
   entryCreditTotal,
   entryDebitTotal,
+  entryIssues,
   newEntryId,
   nowIso,
   todayYmd,

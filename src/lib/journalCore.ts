@@ -3,6 +3,7 @@
 // shares this module. journal.ts re-exports it with the app's default resolver.
 
 import type { Account, EntrySource, JournalEntry, JournalLine } from "../types";
+import { entryIssueText, type EntryIssue } from "./entryIssues";
 
 /** Strict YYYY-MM-DD that is also a real calendar date (no 2026-02-30). */
 export function calendarDate(value: unknown): string {
@@ -41,38 +42,43 @@ export function entryCreditTotal(entry: JournalEntry): number {
 
 /**
  * 検証: 行が1つ以上 / 各行はdebit・creditの一方のみ正の整数 / 借方合計===貸方合計 /
- * accountIdが存在 / dateがYYYY-MM-DD。エラーメッセージ(日本語)の配列、空配列=OK
+ * accountIdが存在 / dateがYYYY-MM-DD。問題の配列、空配列=OK
  */
-export function validateEntry(entry: JournalEntry, resolveAccount: (id: string) => Account | undefined): string[] {
-  const errors: string[] = [];
+export function entryIssues(entry: JournalEntry, resolveAccount: (id: string) => Account | undefined): EntryIssue[] {
+  const issues: EntryIssue[] = [];
 
   if (entry.lines.length === 0) {
-    errors.push("仕訳行が1つ以上必要です");
+    issues.push({ code: "noLines" });
   }
 
   entry.lines.forEach((line, i) => {
     const n = i + 1;
     if (!resolveAccount(line.accountId)) {
-      errors.push(`${n}行目: 存在しない科目が指定されています`);
+      issues.push({ code: "unknownAccount", line: n });
     }
     const debitIsInt = Number.isInteger(line.debit) && line.debit >= 0;
     const creditIsInt = Number.isInteger(line.credit) && line.credit >= 0;
     if (!debitIsInt || !creditIsInt) {
-      errors.push(`${n}行目: 金額は0以上の整数で入力してください`);
+      issues.push({ code: "invalidAmount", line: n });
     } else if (!((line.debit > 0 && line.credit === 0) || (line.credit > 0 && line.debit === 0))) {
-      errors.push(`${n}行目: 借方・貸方のどちらか一方のみを正の金額で入力してください`);
+      issues.push({ code: "oneSideOnly", line: n });
     }
   });
 
   if (entryDebitTotal(entry) !== entryCreditTotal(entry)) {
-    errors.push("借方合計と貸方合計が一致しません");
+    issues.push({ code: "unbalanced" });
   }
 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(entry.date)) {
-    errors.push("日付はYYYY-MM-DD形式で入力してください");
+    issues.push({ code: "invalidDate" });
   }
 
-  return errors;
+  return issues;
+}
+
+/** entryIssues の結果をエラーメッセージ(日本語)の配列で返す。空配列=OK */
+export function validateEntry(entry: JournalEntry, resolveAccount: (id: string) => Account | undefined): string[] {
+  return entryIssues(entry, resolveAccount).map((issue) => entryIssueText(issue, "ja"));
 }
 
 export interface QuickEntryInput {
