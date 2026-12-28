@@ -114,14 +114,18 @@ With `--json`, results are printed to standard output as JSON, and errors go to 
 
 ## Exchanging files with the app
 
-`export` and `import` are exactly the app's **Settings → Export JSON** and **Import JSON / ZIP** (a MultiBookBundle v2 file).
+The CLI and the app exchange books as JSON files (MultiBookBundle v2). The CLI does not read or write ZIP files; only the app does. The app's buttons are in **Settings → Backup**.
 
-- App to CLI: export in the app, then run `tc-books import <file>`.
-- CLI to app: run `tc-books export <file>`, then import it in the app.
+| File | CLI | App |
+| --- | --- | --- |
+| JSON | `export` and `import` | **Export JSON** and **Import JSON / ZIP** |
+| ZIP (one book with its receipt originals and received files) | Not supported | **Save this ledger with its documents (ZIP)** and **Import JSON / ZIP** |
 
-Backups include each book's receipt events (including the records of received documents) when present, but not the original images or received files. `import` reports how many receipt events it added. Older JSON backups can still be imported.
+- App to CLI: choose **Export JSON** in the app, then run `tc-books import <file>`.
+- CLI to app: run `tc-books export <file>`, then choose **Import JSON / ZIP** in the app and select the JSON file.
+- App to app, with originals and received files: save a ZIP for each book in one app, then import each ZIP in the other.
 
-The CLI's `import` reads JSON only. Load a ZIP saved by the app in the app.
+JSON backups include each book's receipt events (including the records of received documents) when present, but not the original images or received files. `import` reports how many receipt events it added. Older JSON backups can still be imported.
 
 Importing only adds and updates; it never deletes. Books are matched by id. A book that is not known locally is created with a new id, and importing the same file again merges into that book instead of creating another. Use [MistVault](#sync-with-mistvault) when deletions should be carried over.
 
