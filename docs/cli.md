@@ -114,7 +114,7 @@ With `--json`, results are printed to standard output as JSON, and errors go to 
 
 ## Exchanging files with the app
 
-`export` and `import` are exactly the app's **Settings → Export JSON** and **Import JSON** (a MultiBookBundle v2 file).
+`export` and `import` are exactly the app's **Settings → Export JSON** and **Import JSON / ZIP** (a MultiBookBundle v2 file).
 
 - App to CLI: export in the app, then run `tc-books import <file>`.
 - CLI to app: run `tc-books export <file>`, then import it in the app.

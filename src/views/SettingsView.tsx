@@ -39,7 +39,9 @@ import "../styles/settings.css";
 
 // Read-only presence check for booksBackupPublisher's publish-state record —
 // this view only reports "has a backup ever been published successfully",
-// it never writes this key itself.
+// it never writes this key itself. Publishing only lists the file in tc-storage
+// in this browser: it is no evidence that another place holds a copy or that
+// one can be restored, so the backup tab always shows that part as unconfirmed.
 const BACKUP_STATE_KEY = "tc-books:backup-publish-state-v1";
 
 function hasPublishedBackup(): boolean {
@@ -225,7 +227,10 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
     downloadBlob(new Blob([JSON.stringify(loadMultiBookBundle(), null, 2)], { type: "application/json" }), "tc-books-backup.json");
   }
 
+  const [exportError, setExportError] = useState<string | null>(null);
+
   async function handleExportArchive() {
+    setExportError(null);
     const book = getActiveBook();
     const rt = RECEIPT_MESSAGES[appLocale];
     try {
@@ -233,10 +238,10 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
       const report = await verifyReceiptLog(events, { ...receiptLogEvidence(book.id), checkSeal });
       const { bytes, missing } = await exportReceipts(book, receiptStates(events), receivedStates(events), report);
       downloadBlob(new Blob([bytes], { type: "application/zip" }), `tc-books-${new Date().toISOString().slice(0, 10)}.zip`);
-      if (missing.length) setImportOutcome({ ok: false, text: fill(rt.exportMissing, { numbers: missing.join(", ") }) });
+      if (missing.length) setExportError(fill(rt.exportMissing, { numbers: missing.join(", ") }));
     } catch (error) {
       console.warn("tc-books: failed to export the archive", error);
-      setImportOutcome({ ok: false, text: rt.exportFailed });
+      setExportError(rt.exportFailed);
     }
   }
 
@@ -469,9 +474,30 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
                 <Cloud size={16} /> {t.backup}
               </h2>
               <p class="settings-hint">{copy.backupHint}</p>
-              <p class="settings-hint" role="status">
-                {backupPublished ? copy.backupPublished : copy.backupPending}
-              </p>
+              <div class="settings-card" data-testid="backup-local">
+                <h3 class="settings-backup-title">{copy.backupLocal}</h3>
+                <p class="settings-backup-state" role="status">
+                  {backupPublished ? copy.backupPublished : copy.backupPending}
+                </p>
+                <p class="settings-hint">{copy.backupLocalHint}</p>
+              </div>
+              <div class="settings-card settings-card--attention" data-testid="backup-elsewhere">
+                <h3 class="settings-backup-title">{copy.backupElsewhere}</h3>
+                <p class="settings-backup-state">{copy.backupUnverified}</p>
+                <p class="settings-hint">{copy.backupElsewhereHint}</p>
+                <div class="settings-backup-actions">
+                  <button type="button" class="settings-btn settings-btn-ghost" onClick={exportJson}>
+                    <Download size={15} /> {copy.exportJson}
+                  </button>
+                  <button type="button" class="settings-btn settings-btn-ghost" onClick={handleExportArchive} title={RECEIPT_MESSAGES[appLocale].exportAllHelp}>
+                    <Download size={15} /> {RECEIPT_MESSAGES[appLocale].exportAll}
+                  </button>
+                </div>
+                <p class="settings-hint">
+                  {copy.backupFilesHint.replace("{name}", () => books.find((book) => book.id === activeBookId)?.name ?? "")}
+                </p>
+                {exportError ? <p class="settings-hint" role="alert">{exportError}</p> : null}
+              </div>
               <div class="settings-vault">
                 {pendingVaultCode && (
                   <div class="settings-vault-confirm" role="group" aria-label={vaultMessage(appLocale, "confirm")}>
@@ -488,17 +514,10 @@ export function SettingsView({ vault, pendingVaultCode, onVaultLinkHandled }: {
               </div>
 
               <h2 class="settings-heading">
-                <Download size={16} /> {copy.data}
+                <Upload size={16} /> {copy.data}
               </h2>
               <p class="settings-hint">{copy.dataHint}</p>
-              <p class="settings-hint">{RECEIPT_MESSAGES[appLocale].exportAllHelp}</p>
               <div class="settings-heading-row">
-                <button type="button" class="settings-btn settings-btn-ghost" onClick={exportJson}>
-                  <Download size={15} /> {copy.exportJson}
-                </button>
-                <button type="button" class="settings-btn settings-btn-ghost" onClick={handleExportArchive} title={RECEIPT_MESSAGES[appLocale].exportAllHelp}>
-                  <Download size={15} /> {RECEIPT_MESSAGES[appLocale].exportAll}
-                </button>
                 <button type="button" class="settings-btn settings-btn-ghost" onClick={() => importInput.current?.click()}>
                   <Upload size={15} /> {copy.importJson}
                 </button>

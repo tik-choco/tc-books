@@ -122,7 +122,7 @@ it("offers JSON export and import in the backup tab", () => {
   act(() => render(<SettingsView vault={controller} pendingVaultCode={null} onVaultLinkHandled={() => {}} />, root));
   const labels = [...root.querySelectorAll("button")].map((button) => button.textContent?.trim());
   expect(labels).toContain("Export JSON");
-  expect(labels).toContain("Import JSON");
+  expect(labels).toContain("Import JSON / ZIP");
   expect(root.querySelector<HTMLInputElement>("input[type=file]")?.accept).toBe("application/json,.json,application/zip,.zip");
 });
 
@@ -137,6 +137,41 @@ function backupButton(text: string) {
   expect(button, text).toBeDefined();
   return button!;
 }
+
+it.each([
+  ["ja", "発行済み", "未発行（起動後しばらくすると自動で発行されます）", "未確認"],
+  ["en", "Published", "Not published yet. This runs automatically shortly after startup.", "Not confirmed"],
+  ["zh-CN", "已发布", "尚未发布（应用启动后不久将自动发布）", "未确认"],
+])("keeps publishing to this device apart from a copy elsewhere (%s)", (locale, published, pending, unconfirmed) => {
+  localStorage.setItem("tc-books:settings-tab", "backup");
+  localStorage.setItem("tc-books:locale", locale);
+  const show = () => act(() => render(<SettingsView vault={controller} pendingVaultCode={null} onVaultLinkHandled={() => {}} />, root));
+  const state = (id: string) => root.querySelector(`[data-testid=${id}] .settings-backup-state`)?.textContent;
+  show();
+  expect(state("backup-local")).toBe(pending);
+  expect(state("backup-elsewhere")).toBe(unconfirmed);
+
+  act(() => render(null, root));
+  const dummyState = JSON.stringify({ v: 1, signature: "dummy-signature" });
+  localStorage.setItem("tc-books:backup-publish-state-v1", dummyState);
+  show();
+  expect(state("backup-local")).toBe(published);
+  // A successful publish must not be presented as a confirmed copy elsewhere.
+  expect(state("backup-elsewhere")).toBe(unconfirmed);
+  const elsewhere = root.querySelector("[data-testid=backup-elsewhere]")!;
+  expect(elsewhere.querySelectorAll("button")).toHaveLength(2);
+  expect(elsewhere.textContent).toContain(getActiveBook().name);
+  expect(localStorage.getItem("tc-books:backup-publish-state-v1")).toBe(dummyState);
+});
+
+it("downloads all ledgers as JSON from the copy elsewhere section", async () => {
+  const other = createBook("Dummy second ledger", "circle");
+  showBackupTab();
+  act(() => root.querySelector<HTMLButtonElement>("[data-testid=backup-elsewhere] button")!.click());
+  const [blob, name] = downloadBlob.mock.calls[0];
+  expect(name).toBe("tc-books-backup.json");
+  expect(JSON.parse(await blob.text()).books.map((item: { book: { id: string } }) => item.book.id)).toContain(other.id);
+});
 
 it("downloads a ZIP with the active ledger and its stored received file from Settings", async () => {
   const book = getActiveBook();
@@ -166,7 +201,7 @@ it("restores a selected ZIP with its original and reports the count in Settings"
   vi.stubGlobal("confirm", confirm);
   const picker = root.querySelector<HTMLInputElement>("[data-testid=import-json-input]")!;
   const pick = vi.spyOn(picker, "click").mockImplementation(() => {});
-  act(() => backupButton("Import JSON").click());
+  act(() => backupButton("Import JSON / ZIP").click());
   expect(pick).toHaveBeenCalledOnce();
   const transfer = new DataTransfer();
   transfer.items.add(new File([bytes], "dummy-backup.zip", { type: "application/zip" }));
