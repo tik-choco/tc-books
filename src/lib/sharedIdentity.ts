@@ -7,8 +7,9 @@
 import {
   createDidIdentity, DEFAULT_LEGACY_KEYS, parseStoredDidIdentity, SHARED_IDENTITY_CID_KEY, type DidIdentity,
 } from "@tik-choco/mistseed/identity";
-import { deleteLocalFile, readLocalFile } from "./localBlocks";
+import { readLocalFile } from "./localBlocks";
 import { getNode, storageKvGet, storageKvSet } from "./mistClient";
+import { retireRecordBlocks } from "./sharedRecordBlocks";
 
 export const SHARED_IDENTITY_KV_KEY = "tc-shared-did-identity-v1";
 /** What SHARED_IDENTITY_CID_KEY holds now. Earlier versions kept the CID of the record there. */
@@ -67,18 +68,12 @@ async function readOldRecord(cid: string): Promise<DidIdentity | undefined> {
   return bytes && parseBytes(bytes);
 }
 
-/** Points the apps at the key-value store, then deletes the blocks of the old record. */
+/** Points the apps at the key-value store, and deletes the blocks of the old record unless other data needs them. */
 async function retirePointer(pointer: string | null, hasBlocks: boolean): Promise<void> {
   if (pointer === SHARED_IDENTITY_POINTER || readPointer() !== pointer) return;
-  localStorage.setItem(SHARED_IDENTITY_CID_KEY, SHARED_IDENTITY_POINTER);
-  if (!pointer || !hasBlocks) return;
-  try {
-    await withDeadline(deleteLocalFile(pointer));
-  } catch (error) {
-    // Only the CID leads to the leftover key, so keep it for the next attempt.
-    if (readPointer() === SHARED_IDENTITY_POINTER) localStorage.setItem(SHARED_IDENTITY_CID_KEY, pointer);
-    throw error;
-  }
+  // Too late is not a failure: the check goes on, and moves the pointer when it is done.
+  if (pointer && hasBlocks) await withDeadline(retireRecordBlocks(pointer));
+  else localStorage.setItem(SHARED_IDENTITY_CID_KEY, SHARED_IDENTITY_POINTER);
 }
 
 async function resolve(): Promise<DidIdentity | undefined> {
@@ -115,7 +110,7 @@ async function resolve(): Promise<DidIdentity | undefined> {
   }
   // Only a record that can be read back replaces the old one.
   if (shared) {
-    await retirePointer(pointer, !!old).catch(error => console.warn("tc-books: the old identity record remains", error));
+    await retirePointer(pointer, !!old).catch(error => console.warn("tc-books: the old identity record is not retired yet", error));
   }
   const identity = shared ?? candidate;
   if (identity) writeMirror(identity);

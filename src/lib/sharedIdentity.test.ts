@@ -16,6 +16,7 @@ const chunk = `bafkrei${"a".repeat(52)}`;
 const kv = new Map<string, Uint8Array>();
 const files = new Map<string, Uint8Array>();
 const removeEntry = vi.fn();
+const listDatabases = vi.fn();
 const getFileHandle = vi.fn();
 const request = vi.fn();
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
@@ -26,7 +27,7 @@ const mirror = () => JSON.parse(localStorage.getItem(MIRROR) ?? "null");
 /** Stores `value` as an earlier version did: a manifest and its only chunk. */
 function storeBlocks(value: unknown) {
   files.set(chunk, encode(value));
-  files.set(manifest, new TextEncoder().encode(`dnameitc-sharedfchunks;${chunk}`));
+  files.set(manifest, new Uint8Array([0xa3, ...new TextEncoder().encode(`dnameitc-sharedfchunks;${chunk}`)]));
   localStorage.setItem(SHARED_IDENTITY_CID_KEY, manifest);
 }
 
@@ -42,17 +43,22 @@ beforeEach(() => {
   getFileHandle.mockImplementation(async (name: string) => {
     const content = files.get(name);
     if (!content) throw new DOMException("missing", "NotFoundError");
-    return { getFile: async () => ({ arrayBuffer: async () => content.slice().buffer }) };
+    return { getFile: async () => new File([content.slice()], name, { lastModified: 0 }) };
   });
   removeEntry.mockImplementation(async (name: string) => { files.delete(name); });
-  const dir = { getDirectoryHandle: async () => dir, getFileHandle, removeEntry };
+  const keys = async function* () { yield* [...files.keys()]; };
+  const blocks = { keys, getFileHandle, removeEntry };
+  const meta = { keys: async function* () {} };
+  const root = { getDirectoryHandle: async (name: string) => name === "mistlib-meta" ? meta : blocks };
+  listDatabases.mockResolvedValue([]);
+  vi.stubGlobal("indexedDB", { databases: listDatabases });
   const queues = new Map<string, Promise<unknown>>();
   request.mockImplementation((name: string, _: LockOptions, run: () => Promise<unknown>) => {
     const next = (queues.get(name) ?? Promise.resolve()).then(run, run);
     queues.set(name, next);
     return next;
   });
-  vi.stubGlobal("navigator", { storage: { getDirectory: async () => dir }, locks: { request } });
+  vi.stubGlobal("navigator", { storage: { getDirectory: async () => root }, locks: { request } });
   mist.init.mockResolvedValue(undefined);
   mist.storage_kv_get.mockImplementation(async (key: string) => kv.get(key));
   mist.storage_kv_set.mockImplementation(async (key: string, bytes: Uint8Array) => { kv.set(key, bytes); });
@@ -164,6 +170,34 @@ it("retries the deletion of the blocks on the next start", async () => {
   expect(await resolveSharedIdentity()).toEqual(old);
   expect(pointer()).toBe(SHARED_IDENTITY_POINTER);
   expect(files.size).toBe(0);
+});
+
+it("keeps the blocks that a user's file shares, but moves the record", async () => {
+  const old = await createDidIdentity();
+  storeBlocks(old);
+  files.set(`bafyrei${"c".repeat(52)}`, new Uint8Array([0xa3, ...new TextEncoder().encode(`dnamenmy-backup.jsonfchunks;${chunk}`)]));
+  expect(await resolveSharedIdentity()).toEqual(old);
+  expect(stored()).toEqual(old);
+  expect(pointer()).toBe(SHARED_IDENTITY_POINTER);
+  expect(files.size).toBe(3);
+});
+
+it("does not take a slow check of the blocks for a failed one", async () => {
+  const old = await createDidIdentity();
+  storeBlocks(old);
+  let finish!: (databases: []) => void;
+  listDatabases.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  vi.useFakeTimers();
+  const pending = resolveSharedIdentity();
+  await vi.waitFor(() => expect(listDatabases).toHaveBeenCalled());
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(await pending).toEqual(old);
+  expect(pointer()).toBe(manifest);
+  expect(files.size).toBe(2);
+  vi.useRealTimers();
+  finish([]);
+  await vi.waitFor(() => expect(files.size).toBe(0));
+  expect(pointer()).toBe(SHARED_IDENTITY_POINTER);
 });
 
 it("never replaces a stored key with a record an older app shared as blocks", async () => {
