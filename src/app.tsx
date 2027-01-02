@@ -30,6 +30,7 @@ import { rooms } from "./lib/network";
 import { consumeDeviceLink } from "./lib/vault/link";
 import { getLedgerVaults, vault } from "./lib/vault";
 import { startLedgerSync } from "./lib/ledgerNetwork";
+import { migrateReceiptImages } from "./lib/store";
 import { LEDGER_MESSAGES } from "./lib/ledgerMessages";
 import { revokedBookRooms } from "./lib/vault/indexMetadata";
 
@@ -66,6 +67,9 @@ export function App({ initialVaultCode = null }: { initialVaultCode?: string | n
 
   useEffect(() => {
     const stopVaults = ledgerVaults.start();
+    void migrateReceiptImages().then(counts => {
+      if (counts.verified !== counts.total) console.warn("Receipt image migration incomplete", counts);
+    }).catch(error => console.warn("Receipt image migration failed", error));
     const stopSync = startLedgerSync();
     return () => { stopVaults(); stopSync(); };
   }, [ledgerVaults]);

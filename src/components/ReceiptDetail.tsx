@@ -48,7 +48,7 @@ export function useOriginal(original: ReceiptOriginal | undefined): { bytes: Uin
     async function load() {
       if (loading || url) return;
       loading = true;
-      const bytes = await readPart(original!.imagePart).catch(() => null);
+      const bytes = await readPart(original!.imagePart, original!.imageSize).catch(() => null);
       loading = false;
       if (closed) return;
       if (bytes) {
@@ -61,7 +61,7 @@ export function useOriginal(original: ReceiptOriginal | undefined): { bytes: Uin
     // 別の端末から後で届くことがある
     const off = subscribeBooks(() => void load());
     return () => { closed = true; off(); if (url) URL.revokeObjectURL(url); };
-  }, [original?.imagePart]);
+  }, [original?.imagePart, original?.imageSize]);
   return file;
 }
 

@@ -3,7 +3,7 @@ import {
   canonical, collectVaultRecords, compareIds, LEGACY_VAULT_SCHEMA, materializeVaultRecords, VAULT_APP, type VaultState,
 } from "./adapter";
 import { METADATA_KEY, readMetadata } from "./metadata";
-import { vaultImageParts } from "./parts";
+import { createVaultImageParts } from "./parts";
 import type { VaultAdapter } from "./types";
 import { bareRecords, keepRoomDeletion, mergeIndex, mergeRotations, parseIndex, rotationTargets, type Checkpoint, type IndexRecord, type IndexTombstone } from "./indexRecords";
 import { advanceHandoff, beginMigration, checkpointOf, INDEX_META_KEY, newerConfig, preferredCheckpoint, readIndexMetadata, sameSetting, scopeInfo, writeIndexMetadata, type IndexMetadata, type LedgerCheckpoint } from "./indexMetadata";
@@ -268,7 +268,7 @@ export function createIndexVaultAdapter(publishScopes: (bookIds: ReadonlySet<str
       return localStorage.getItem(INDEX_META_KEY) === token ? local : snapshot();
     },
     merge: mergeIndex,
-    parts: vaultImageParts,
+    parts: createVaultImageParts(),
     apply(next) {
       restoring = undefined;
       return applyIndex(parseIndex(next, true), readCheckpoint);

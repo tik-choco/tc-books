@@ -1,20 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, JournalEntry, ReceiptDraft } from "../../types";
 
-const blobs = vi.hoisted(() => ({ values: new Map<string, Uint8Array>(), next: 0 }));
-vi.mock("../mistClient", () => ({
-  storageAdd: async (bytes: Uint8Array) => {
-    const cid = `blob-${++blobs.next}`;
-    blobs.values.set(cid, bytes.slice());
-    return cid;
-  },
-  storageGet: async (cid: string) => {
-    const bytes = blobs.values.get(cid);
-    if (!bytes) throw new Error("missing image");
-    return bytes.slice();
-  },
-}));
-
+import { files, beforeWrite } from "../../testing/opfs";
 import * as store from "../store";
 import { createVaultAdapter } from "./adapter";
 import { FUTURE_WINDOW, METADATA_KEY, readMetadata, TOMBSTONE_AGE } from "./metadata";
@@ -210,6 +197,7 @@ it("stores missing image references until verified parts arrive and refreshes th
   const adapter = createVaultAdapter(), state = await adapter.snapshot();
   const part = adapter.parts!.list(state)[0], bytes = (await adapter.parts!.read(part.id))!;
   localStorage.clear();
+  files().clear();
   await adapter.apply(state);
   expect(await adapter.parts!.has(part.id)).toBe(false);
   expect(await store.loadReceiptDrafts()).toEqual([]);
@@ -227,10 +215,7 @@ it("stores missing image references until verified parts arrive and refreshes th
 it("can snapshot accounting data when the image cache has no quota", async () => {
   await store.upsertReceiptDraft(draft);
   const adapter = createVaultAdapter();
-  intercept((key, value, target) => {
-    if (key.startsWith("tc-books:vault-part-v1:")) throw new DOMException("quota", "QuotaExceededError");
-    target.setItem(key, value);
-  });
+  beforeWrite.mockRejectedValue(new DOMException("quota", "QuotaExceededError"));
   const state = await adapter.snapshot(), parts = adapter.parts!.list(state);
   expect(parts).toHaveLength(1);
   expect(await adapter.parts!.read(parts[0].id)).toEqual(new Uint8Array([97, 98, 99]));

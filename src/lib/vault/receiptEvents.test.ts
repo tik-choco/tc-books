@@ -1,3 +1,4 @@
+import { files } from "../../testing/opfs";
 import { MemoryProvider } from "@tik-choco/mistvault/testing";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { putLegacyReceipt } from "../../testing/legacyReceipts";
@@ -21,6 +22,7 @@ vi.mock("../ledgerNetwork", () => ({ isWriter: () => true, broadcastVaultCfg() {
 beforeEach(() => {
   localStorage.clear();
   blobs.clear();
+  files().clear();
 });
 afterEach(() => vi.useRealTimers());
 
@@ -64,6 +66,7 @@ it("restores a receipt and its original part from a Vault checkpoint on another 
 
   localStorage.clear();
   blobs.clear();
+  files().clear();
   expect(await readPart(part)).toBeNull();
   const receiver = createLedgerVaults({ nodeId: "dummy-receiver", transportFor: () => provider });
   const stopReceiver = receiver.start();
@@ -74,7 +77,7 @@ it("restores a receipt and its original part from a Vault checkpoint on another 
     await scope.restoreNow();
     expect(scope.getView().status).toBe("restored");
     expect(loadReceiptEvents(joined.id)).toEqual([issued]);
-    expect(localStorage.getItem(VAULT_PART_PREFIX + part)).not.toBeNull();
+    expect(localStorage.getItem(VAULT_PART_PREFIX + part)).toBeNull();
     expect(await readPart(part)).toEqual(new TextEncoder().encode(issued.receipt.no));
     expect((await verifyReceiptLog(loadReceiptEvents(joined.id), receiptLogEvidence(joined.id))).problems).toEqual([]);
   } finally {
@@ -126,6 +129,7 @@ it("restores a received document and its original from a Vault checkpoint", asyn
 
   localStorage.clear();
   blobs.clear();
+  files().clear();
   const receiver = createLedgerVaults({ nodeId: "dummy-evidence-reader", transportFor: () => provider });
   const stopReceiver = receiver.start();
   try {

@@ -2,21 +2,7 @@ import { deleteLegacyReceipt, putLegacyReceipt } from "../../testing/legacyRecei
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, IssuedReceipt, JournalEntry, ReceiptDraft } from "../../types";
 
-const blobs = vi.hoisted(() => ({ values: new Map<string, Uint8Array>(), next: 0, pause: null as null | (() => Promise<void>) }));
-vi.mock("../mistClient", () => ({
-  storageAdd: async (bytes: Uint8Array) => {
-    if (blobs.pause) await blobs.pause();
-    const cid = `cid-${++blobs.next}`;
-    blobs.values.set(cid, bytes.slice());
-    return cid;
-  },
-  storageGet: async (cid: string) => {
-    const bytes = blobs.values.get(cid);
-    if (!bytes) throw new Error("missing image");
-    return bytes.slice();
-  },
-}));
-
+import { beforeWrite, files } from "../../testing/opfs";
 import {
   createBook, deleteBook, deleteCustomAccount, deleteEntry, deleteReceiptDraft,
   getActiveBookId, loadBooks, loadCustomAccounts, loadEntries, loadLegacyReceipts, loadReceiptDrafts,
@@ -70,11 +56,10 @@ function restoreStorage(saved: [string, string][]): void {
 
 beforeEach(() => {
   localStorage.clear();
-  blobs.pause = null;
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-11-14T00:00:00.000Z"));
 });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); blobs.pause = null; });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 function failMetadataWrite(failAt: number): void {
   const storage = localStorage;
@@ -114,6 +99,7 @@ describe("books vault adapter", () => {
     expect(getRecord(parsed, "draft", "draft")?.value).toMatchObject({ imagePart: expect.stringMatching(/^f:[a-f0-9]{64}$/) });
     const parts = await Promise.all(adapter.parts!.list(parsed).map(async part => ({ ...part, bytes: (await adapter.parts!.read(part.id))! })));
     localStorage.clear();
+    files().clear();
     localStorage.setItem("tc-vault:settings-v1", "keep-secret");
     const localChanges = vi.fn(), uiChanges = vi.fn();
     const unsubscribe = adapter.subscribe(localChanges), unsubscribeUi = subscribeBooks(uiChanges);
@@ -393,18 +379,18 @@ describe("books vault adapter", () => {
     upsertEntry(entry());
     await upsertReceiptDraft(draft());
     const incoming = await adapter.snapshot();
-    getRecord(incoming, "draft", "draft")!.value = draft();
+    getRecord(incoming, "draft", "draft")!.value = draft("draft", "dummy-remote");
     getRecord(incoming, "draft", "draft")!.updatedAt++;
     let release!: () => void, started!: () => void;
     const waiting = new Promise<void>(resolve => { release = resolve; });
     const uploadStarted = new Promise<void>(resolve => { started = resolve; });
     let once = true;
-    blobs.pause = () => {
+    beforeWrite.mockImplementation(() => {
       if (!once) return Promise.resolve();
       once = false;
       started();
       return waiting;
-    };
+    });
     const applying = adapter.apply(incoming);
     await uploadStarted;
     vi.advanceTimersByTime(1000);
@@ -419,10 +405,10 @@ describe("books vault adapter", () => {
     upsertEntry(entry());
     await upsertReceiptDraft(draft());
     const incoming = await adapter.snapshot();
-    getRecord(incoming, "draft", "draft")!.value = draft();
+    getRecord(incoming, "draft", "draft")!.value = draft("draft", "dummy-remote");
     getRecord(incoming, "draft", "draft")!.updatedAt++;
     const before = saveStorage();
-    blobs.pause = async () => { throw new Error("upload failed"); };
+    beforeWrite.mockRejectedValue(new Error("upload failed"));
     await expect(adapter.apply(incoming)).rejects.toThrow("upload failed");
     expect(saveStorage()).toEqual(before);
   });

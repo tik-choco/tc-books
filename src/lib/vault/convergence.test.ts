@@ -1,24 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { JournalEntry, ReceiptDraft } from "../../types";
 
-const blobs = vi.hoisted(() => ({
-  values: new Map<string, Uint8Array>(),
-  pause: null as null | (() => Promise<void>),
-}));
-vi.mock("../mistClient", () => ({
-  storageAdd: async (bytes: Uint8Array) => {
-    await blobs.pause?.();
-    const cid = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-    blobs.values.set(cid, bytes.slice());
-    return cid;
-  },
-  storageGet: async (cid: string) => {
-    const bytes = blobs.values.get(cid);
-    if (!bytes) throw new Error("local image was evicted");
-    return bytes.slice();
-  },
-}));
-
+import { files, beforeWrite } from "../../testing/opfs";
 import * as store from "../store";
 import { createVaultAdapter } from "./adapter";
 
@@ -35,10 +18,9 @@ const draft = (id: string): ReceiptDraft => ({
 
 beforeEach(() => {
   localStorage.clear();
-  blobs.values.clear();
-  blobs.pause = null;
+  files().clear();
 });
-afterEach(() => { blobs.pause = null; vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); });
 
 it("keeps accounting data and an already known image reference snapshotable after image eviction", async () => {
   store.upsertEntry(entry("before eviction"));
@@ -47,7 +29,7 @@ it("keeps accounting data and an already known image reference snapshotable afte
   const saved = await adapter.snapshot();
   const parts = adapter.parts!.list(saved);
   expect(parts).toHaveLength(1);
-  blobs.values.clear();
+  files().clear();
   store.upsertEntry(entry("journal edit after eviction"));
 
   await expect(adapter.snapshot()).resolves.toMatchObject({
@@ -66,7 +48,7 @@ it("can apply a valid remote checkpoint when a local receipt image has been evic
   const record = remote.records.find(record => record.kind === "entry")!;
   record.updatedAt += 1000;
   (record.value as JournalEntry).description = "remote newer entry";
-  blobs.values.clear();
+  files().clear();
 
   await expect(adapter.apply(remote)).resolves.toBeUndefined();
   expect(store.loadEntries()[0].description).toBe("remote newer entry");
@@ -89,13 +71,12 @@ it("does not let an in-flight legacy image migration erase a completed restore",
   let started!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
   const uploading = new Promise<void>(resolve => { started = resolve; });
-  let first = true;
-  blobs.pause = async () => {
-    if (!first) return;
-    first = false;
+  localStorage.setItem(key, JSON.stringify({ v: 1, drafts: [legacy] }));
+  files().clear();
+  beforeWrite.mockImplementationOnce(async () => {
     started();
     await waiting;
-  };
+  });
   const loading = store.loadReceiptDrafts();
   await uploading;
   try {
@@ -120,7 +101,7 @@ it("notifies the vault when an unchanged legacy draft is migrated", async () => 
   try {
     expect(await store.loadReceiptDrafts()).toEqual([legacy]);
     expect(changed).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(localStorage.getItem(key)!).drafts[0]).toMatchObject({ imageCid: expect.any(String) });
+    expect(JSON.parse(localStorage.getItem(key)!).drafts[0]).toMatchObject({ imagePart: expect.any(String) });
     await store.loadReceiptDrafts();
     expect(changed).toHaveBeenCalledTimes(1);
   } finally { unsubscribe(); }
@@ -135,7 +116,7 @@ it.each(["edit", "delete", "insert"])("preserves a concurrent %s while migrating
   let started!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
   const uploading = new Promise<void>(resolve => { started = resolve; });
-  blobs.pause = async () => { started(); await waiting; };
+  beforeWrite.mockImplementationOnce(async () => { started(); await waiting; });
   const loading = store.loadReceiptDrafts();
   await uploading;
   const current = action === "delete" ? [] : action === "edit"
@@ -147,7 +128,7 @@ it.each(["edit", "delete", "insert"])("preserves a concurrent %s while migrating
   expect(JSON.parse(localStorage.getItem(key)!).drafts.map((item: ReceiptDraft) => item.id)).toEqual(current.map(item => item.id));
 });
 
-it("can still load a CID image if its vault cache reference is missing", async () => {
+it("can still load a local original if its vault cache reference is missing", async () => {
   const local = draft("cid-fallback");
   await store.upsertReceiptDraft(local);
   const adapter = createVaultAdapter();
@@ -165,7 +146,7 @@ it("retains a known part through draft edits and a new adapter after image evict
   const parts = adapter.parts!.list(saved);
   const edited = { ...local, imageName: "renamed.png" };
   await store.upsertReceiptDraft(edited);
-  blobs.values.clear();
+  files().clear();
   const reopened = createVaultAdapter();
   const state = await reopened.snapshot();
   expect(reopened.parts!.list(state)).toEqual(parts);

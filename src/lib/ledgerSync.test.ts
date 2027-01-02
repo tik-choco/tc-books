@@ -20,6 +20,7 @@ vi.mock("./receiptSigning", () => ({ receiptSigner: async () => null }));
 
 import { journalProblems, logPrefix, receiptStates, reversalId, verifyReceiptLog } from "./receiptLog";
 import { issueReceipt, receiveDocument, voidReceipt } from "./receipts";
+import { beforeWrite } from "../testing/opfs";
 import { readPart } from "./vault/parts";
 import { bookInviteUrl, parseHash } from "./hashRoute";
 import { LedgerRoomSync, MAX_LEDGER_MESSAGE_BYTES } from "./ledgerSync";
@@ -257,20 +258,24 @@ describe("ledger realtime sync", () => {
     expect(render.mock.calls.map(([receipt]) => receipt.no)).toEqual([remoteNext.receipt.no, issued.receipt.no]);
   });
 
-  it("sends receipt events in separate record messages and delivers the original image CID", async () => {
+  it("sends receipt events in separate record messages and delivers the original separately on request", async () => {
     const { left, right, connect, sent } = twoPeers();
     const event = await left.use(async () => {
       store.upsertEntry(entry("ordinary-journal"));
       return issueReceipt(left.bookId, { input: receiptInput() }, renderDummyReceipt);
     });
     await connect();
+    const images = sent.map(frame => JSON.parse(new TextDecoder().decode(frame.bytes))).filter(m => m.channel === "images");
+    expect(images[0].want).toEqual([event.original.imagePart]);
+    expect(images.some(m => m.have?.[0][0] === event.original.imagePart)).toBe(true);
+    expect([...blocks.values()].every(bytes => bytes.length === event.original.imageSize + 16)).toBe(true);
     const batches: { items: [{ kind: string }, string?][] }[] = sent.filter(frame => frame.from === left.id)
       .map(frame => JSON.parse(new TextDecoder().decode(frame.bytes)))
       .filter(frame => frame.channel === "records" && Array.isArray(frame.items));
     const receipts = batches.filter(frame => frame.items.some(([record]) => record.kind === "receiptEvent"));
     expect(receipts.length).toBeGreaterThan(0);
     for (const frame of receipts) {
-      expect(frame.items).toEqual([[expect.objectContaining({ kind: "receiptEvent", id: event.id }), expect.any(String)]]);
+      expect(frame.items).toEqual([[expect.objectContaining({ kind: "receiptEvent", id: event.id })]]);
     }
     expect(batches.some(frame => frame.items.some(([record]) => record.kind === "entry"))).toBe(true);
     await right.use(async () => {
@@ -521,4 +526,38 @@ it.each(["another refund", "voiding the sale"] as const)("flags an offline refun
         .toMatchObject({ status: otherAction === "another refund" ? "active" : "void", returnConflict: true });
     });
   }
+});
+
+it("retries an interrupted original on reconnect even with identical ledger digests", async () => {
+  const { left, right, connect, disconnect } = twoPeers();
+  const event = await left.use(() => receiveDocument(left.bookId, receivedInput(), dummyReceivedFile));
+  expect(blocks.size).toBe(0);
+  beforeWrite.mockRejectedValue(new DOMException("dummy", "AbortError"));
+  await connect();
+  await right.use(async () => {
+    expect(store.loadReceiptEvents(right.bookId)).toEqual([event]);
+    expect(await readPart(event.original.imagePart)).toBeNull();
+  });
+  disconnect();
+  beforeWrite.mockReset();
+  await connect();
+  await right.use(async () => {
+    expect(await readPart(event.original.imagePart)).toEqual(dummyReceivedFile.bytes);
+  });
+});
+
+it("accepts a legacy records frame but never sends its CID or serves an unrelated original", async () => {
+  const { left, right, connect, sent, flush, privateBook } = twoPeers();
+  const other = await right.use(() => receiveDocument(privateBook.id, receivedInput(), dummyReceivedFile));
+  await connect();
+  await left.use(() => store.upsertReceiptDraft(draft));
+  const snapshot = await left.use(() => left.db.snapshot());
+  const record = snapshot.state.records.find(item => item.kind === "draft")!;
+  const encode = (body: object) => new TextEncoder().encode(JSON.stringify({ v: 1, ...body }));
+  await right.use(() => right.sync.receive(left.id, encode({ channel: "records", items: [[record, "dummy-legacy-cid"]] })));
+  await right.use(() => right.sync.receive(left.id, encode({ channel: "images", want: [other.original.imagePart] })));
+  expect(blocks.size).toBe(0);
+  await flush();
+  expect(sent.every(frame => !new TextDecoder().decode(frame.bytes).includes("dummy-legacy-cid"))).toBe(true);
+  expect(await right.use(() => store.loadReceiptDrafts())).toEqual([draft]);
 });

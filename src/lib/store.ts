@@ -10,20 +10,11 @@
 // so existing callers (views) keep working unmodified. See ensureRegistry()
 // for the legacy (pre-multi-book) migration.
 //
-// Receipt draft images: the on-disk (localStorage) representation of a
-// ReceiptDraft never inlines the image data URL — it holds an `imageCid`
-// (+`imageMime`) pointing at bytes uploaded via mistClient's storage_add
-// (OPFS-backed, same-origin). Inline `imageDataUrl` is only read as a legacy
-// dual-read fallback for drafts written before this change; readDraftsRaw()
-// migrates any it finds to imageCid on first read (see uploadDraftImage/
-// hydrateDraft below). The *in-memory* ReceiptDraft type (types.ts) that
-// loadReceiptDrafts()/upsertReceiptDraft() expose to callers always carries a
-// resolved imageDataUrl — callers (ReceiptImport.tsx) are unaware of the CID
-// indirection.
+// New drafts reference verified OPFS originals. Older drafts may carry a data URL or a local CID.
 
 import type { Account, AccountType, Book, BookKind, BooksBundle, IssuedReceipt, JournalEntry, JournalLine, MultiBookBundle, ReceiptDraft, ReceiptDraftForm } from "../types";
 import { bytesToDataUrl, dataUrlToBytes } from "./image";
-import { storageAdd, storageGet } from "./mistClient";
+import { ImageMismatch, readLocalImage } from "./localBlocks";
 import { importEvent, isForked, linkedEntries, logHeads, logPrefix, mergeEvents, newLogId, parseReceiptEvent, sameTransaction } from "./receiptLog";
 import type { ReceiptEvent, ReceiptHeads } from "./receiptLog";
 import { newBookRoom, validBookRoom } from "./bookRoom";
@@ -31,7 +22,7 @@ import { nowIso } from "./journal";
 import { mergeBook, parseBundle } from "./bundle";
 import { FUTURE_WINDOW, METADATA_KEY, readMetadata, recordChanges, recordKey, writeMetadata } from "./vault/metadata";
 import type { RecordKind, Revision } from "./vault/metadata";
-import { cachePart, MAX_PART_BYTES, partId, readPart, VAULT_PART_PREFIX } from "./vault/parts";
+import { cachePart, MAX_PART_BYTES, copyOriginal, readPart, verifyPart, VAULT_PART_PREFIX, withMigrationLock } from "./vault/parts";
 import { advanceHandoff, beginMigration, INDEX_META_KEY, newerHint, readIndexMetadata, revokedBookRooms, sameSetting, scopeInfo, scopeSetting, writeIndexMetadata, type IndexMetadata, type ScopeInfo, type ScopeSetting } from "./vault/indexMetadata";
 import type { IndexRecord } from "./vault/indexRecords";
 import type { ImagePart } from "./vault/parts";
@@ -205,12 +196,6 @@ function sanitizeReceiptDraftForm(value: unknown): ReceiptDraftForm | null {
   return form;
 }
 
-/**
- * localStorage 上の永続化形式。imageDataUrl は旧形式 (画像インライン) との
- * dual-read 用にのみ残る optional フィールド — 新規保存は必ず imageCid
- * (+imageMime) を使う。呼び出し側 (ReceiptImport.tsx) が扱う ReceiptDraft
- * (types.ts) とは別物: そちらは常に解決済みの imageDataUrl を持つ。
- */
 interface StoredReceiptDraft {
   id: string;
   stage: ReceiptDraft["stage"];
@@ -371,84 +356,86 @@ function readDraftsRawSync(bookId: string): StoredReceiptDraft[] {
   }
 }
 
-// Memoizes in-flight/completed storage_add uploads by data URL content so
-// that re-persisting a draft whose image hasn't changed (e.g. every debounced
-// form-field save) doesn't re-upload the same bytes each time. Content is
-// content-addressed anyway (same bytes -> same CID) so this is purely a perf
-// optimization, never a correctness concern; it's an in-memory cache only
-// (nothing persisted), so it can't grow across page loads.
-const draftImageUploadCache = new Map<string, Promise<{ cid: string; mime: string }>>();
-
-function uploadDraftImage(dataUrl: string): Promise<{ cid: string; mime: string }> {
-  let pending = draftImageUploadCache.get(dataUrl);
-  if (!pending) {
-    pending = (async () => {
-      const { bytes, mime } = dataUrlToBytes(dataUrl);
-      const cid = await storageAdd(bytes);
-      return { cid, mime };
-    })();
-    draftImageUploadCache.set(dataUrl, pending);
-  }
-  return pending;
+async function uploadDraftImage(dataUrl: string): Promise<ImagePart> {
+  const { bytes, mime } = dataUrlToBytes(dataUrl);
+  return { imagePart: await cachePart(bytes), imageMime: mime, imageSize: bytes.length };
 }
 
-/**
- * One-time migration: any stored draft still holding an inline imageDataUrl
- * (pre-CID format) gets its image uploaded via storage_add and rewritten to
- * imageCid/imageMime. Never throws; a draft whose upload fails is left in its
- * original (still fully readable via dual-read) inline form so no data is
- * lost. Returns the migrated array and persists it if anything changed.
- */
-async function readDraftsRaw(bookId: string): Promise<StoredReceiptDraft[]> {
-  const drafts = readDraftsRawSync(bookId);
-  const migrated = new Map<string, { before: StoredReceiptDraft; after: StoredReceiptDraft }>();
-  await Promise.all(
-    drafts.map(async (draft) => {
-      if (!draft.imageDataUrl || draft.imageCid) return;
-      try {
-        const { cid, mime } = await uploadDraftImage(draft.imageDataUrl);
-        const after: StoredReceiptDraft = { ...draft, imageCid: cid, imageMime: mime };
-        delete after.imageDataUrl;
-        migrated.set(draft.id, { before: draft, after });
-      } catch (error) {
-        console.warn(`tc-books: failed to migrate receipt draft image ${draft.id}`, error);
-      }
-    }),
-  );
-  // Uploads may overlap a restore, edit or deletion. Check and write the
-  // latest collection synchronously, replacing only unchanged drafts.
+async function migrateDraft(bookId: string, draft: StoredReceiptDraft): Promise<ImagePart | null> {
+  let image: ImagePart;
+  if (draft.imageDataUrl) {
+    const { bytes, mime } = dataUrlToBytes(draft.imageDataUrl);
+    if (draft.imagePart) await verifyPart(draft.imagePart, bytes, draft.imageSize);
+    image = { imagePart: await cachePart(bytes), imageMime: mime, imageSize: bytes.length };
+  } else if (draft.imageCid) {
+    const bytes = await readLocalImage(draft.imageCid, MAX_PART_BYTES);
+    if (!bytes) return null;
+    image = { imagePart: await cachePart(bytes), imageMime: draft.imageMime || "image/jpeg", imageSize: bytes.length };
+  } else return null;
+
+  // Do not overwrite an edit or restore that finished during the copy.
   const current = readDraftsRawSync(bookId);
-  let changed = false;
-  const next = current.map(draft => {
-    const migration = migrated.get(draft.id);
-    if (!migration || JSON.stringify(draft) !== JSON.stringify(migration.before)) return draft;
-    changed = true;
-    return migration.after;
+  const index = current.findIndex(item => item.id === draft.id);
+  if (index >= 0 && JSON.stringify(current[index]) === JSON.stringify(draft)) {
+    current[index] = { ...draft, ...image };
+    delete current[index].imageDataUrl;
+    localStorage.setItem(draftsKey(bookId), JSON.stringify({ v: 1, drafts: current }));
+    notifyChanged();
+  }
+  return image;
+}
+
+export function migrateReceiptImages() {
+  return withMigrationLock(async () => {
+    const counts = { total: 0, verified: 0, missing: 0, mismatch: 0, quota: 0 };
+    async function check(copy: () => Promise<unknown>) {
+      counts.total++;
+      try {
+        if (await copy()) counts.verified++;
+        else counts.missing++;
+      } catch (error) {
+        if ((error as DOMException)?.name === "QuotaExceededError") counts.quota++;
+        else if (error instanceof ImageMismatch) counts.mismatch++;
+        else counts.missing++;
+      }
+    }
+    for (const book of loadBooks()) {
+      for (const draft of readDraftsRawSync(book.id)) {
+        await check(() => draft.imagePart && !draft.imageDataUrl
+          ? copyOriginal(draft.imagePart, draft.imageSize, draft.imageCid)
+          : migrateDraft(book.id, draft));
+      }
+      for (const event of loadReceiptEvents(book.id)) {
+        const original = "original" in event && event.original;
+        if (original) await check(() => copyOriginal(original.imagePart, original.imageSize));
+      }
+    }
+    return counts;
   });
-  if (changed) persistDrafts(bookId, next);
+}
+
+async function readDraftsRaw(bookId: string) {
+  const drafts = readDraftsRawSync(bookId);
+  if (drafts.some(draft => !draft.imagePart)) {
+    await withMigrationLock(async () => {
+      for (const draft of readDraftsRawSync(bookId)) {
+        if (!draft.imagePart) await migrateDraft(bookId, draft).catch(() => null);
+      }
+    });
+  }
   return readDraftsRawSync(bookId);
 }
 
-/** ReceiptDraft (呼び出し側向け・imageDataUrl解決済み) への変換。取得に失敗した場合はnull */
 async function hydrateDraft(stored: StoredReceiptDraft): Promise<ReceiptDraft | null> {
   let imageDataUrl = stored.imageDataUrl ?? "";
-  if (!imageDataUrl && stored.imagePart) {
-    const bytes = await readPart(stored.imagePart);
-    if (bytes) imageDataUrl = bytesToDataUrl(bytes, stored.imageMime || "image/jpeg");
+  if (stored.imagePart) {
+    const bytes = await readPart(stored.imagePart, stored.imageSize);
+    if (!bytes) return null;
+    imageDataUrl = bytesToDataUrl(bytes, stored.imageMime || "image/jpeg");
   }
   if (!imageDataUrl && stored.imageCid) {
-    try {
-      const bytes = await storageGet(stored.imageCid);
-      if (stored.imagePart) {
-        if (bytes.length !== stored.imageSize || bytes.length > MAX_PART_BYTES || await partId(bytes) !== stored.imagePart) return null;
-        try { localStorage.setItem(VAULT_PART_PREFIX + stored.imagePart, stored.imageCid); }
-        catch { /* The image is still available for this load. */ }
-      }
-      imageDataUrl = bytesToDataUrl(bytes, stored.imageMime || "image/jpeg");
-    } catch (error) {
-      console.warn(`tc-books: failed to load receipt draft image ${stored.id}`, error);
-      return null;
-    }
+    const bytes = await readLocalImage(stored.imageCid, MAX_PART_BYTES).catch(() => null);
+    if (bytes) imageDataUrl = bytesToDataUrl(bytes, stored.imageMime || "image/jpeg");
   }
   if (!imageDataUrl) return null;
   return {
@@ -973,21 +960,15 @@ function sortDraftsByUpdatedAtDesc<T extends { updatedAt: string }>(drafts: T[])
   return [...drafts].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
 }
 
-/** updatedAt降順。各下書きの画像は(旧形式ならインラインをそのまま、新形式ならstorage_getで)解決済み */
 export async function loadReceiptDrafts(): Promise<ReceiptDraft[]> {
   const stored = sortDraftsByUpdatedAtDesc(await readDraftsRaw(getActiveBookId()));
   const hydrated = await Promise.all(stored.map(hydrateDraft));
   return hydrated.filter((d): d is ReceiptDraft => d !== null);
 }
 
-/**
- * 画像は毎回 storage_add でCID化してから imageCid(+imageMime) のみ永続化する
- * (imageDataUrlをlocalStorageにインラインで書くことはしない)。アップロードに
- * 失敗した場合は既存の下書きに触れず何もしない (console.warnのみ、データ喪失なし)。
- */
 export async function upsertReceiptDraft(draft: ReceiptDraft): Promise<void> {
   const bookId = getActiveBookId();
-  let uploaded: { cid: string; mime: string };
+  let uploaded: ImagePart;
   try {
     uploaded = await uploadDraftImage(draft.imageDataUrl);
   } catch (error) {
@@ -1000,19 +981,13 @@ export async function upsertReceiptDraft(draft: ReceiptDraft): Promise<void> {
     id: draft.id,
     stage: draft.stage,
     imageName: draft.imageName,
-    imageCid: uploaded.cid,
-    imageMime: uploaded.mime,
+    ...uploaded,
     form: draft.form,
     createdAt: draft.createdAt,
     updatedAt: draft.updatedAt,
   };
   const idx = existing.findIndex((d) => d.id === draft.id);
   if (idx >= 0) {
-    const previous = existing[idx];
-    if (previous.imageCid === uploaded.cid && previous.imagePart) {
-      stored.imagePart = previous.imagePart;
-      stored.imageSize = previous.imageSize;
-    }
     existing[idx] = stored;
   } else {
     existing.push(stored);
@@ -1550,37 +1525,14 @@ export async function readVaultStore(extraBookIds: string[], scopeBookId?: strin
     issuer: safeGetItem(receiptIssuerKey(bookId)) === null ? null : readReceiptIssuerNameRaw(bookId),
     drafts: readDraftsRawSync(bookId),
   }));
-  const images = new Map<string, Promise<Omit<ImagePart, "imageMime"> | null>>();
   const data = await Promise.all(captured.map(async book => {
     const drafts = await Promise.all(book.drafts.map(async draft => {
       if (draft.imagePart) {
         const { id, stage, imageName, form, createdAt, updatedAt } = draft;
         return { id, stage, imageName, form, createdAt, updatedAt, imagePart: draft.imagePart, imageMime: draft.imageMime || "image/jpeg", imageSize: draft.imageSize ?? 0 };
       }
-      if (!draft.imageCid || draft.imageDataUrl) return hydrateDraft(draft);
-      let pending = images.get(draft.imageCid);
-      if (!pending) {
-        pending = (async () => {
-          try {
-            const bytes = await storageGet(draft.imageCid!);
-            return { imagePart: await cachePart(bytes), imageSize: bytes.length };
-          } catch { return null; }
-        })();
-        images.set(draft.imageCid, pending);
-      }
-      const cached = await pending;
-      if (!cached) return null;
-      const image: ImagePart = { ...cached, imageMime: draft.imageMime || "image/jpeg" };
-      // Keep a known reference even if the local image is later evicted.
-      // This only changes the storage representation, not its revision.
-      try {
-        const current = readDraftsRawSync(book.bookId);
-        const index = current.findIndex(item => item.id === draft.id);
-        if (index >= 0 && JSON.stringify(current[index]) === JSON.stringify(draft)) {
-          current[index] = { ...current[index], ...image };
-          localStorage.setItem(draftsKey(book.bookId), JSON.stringify({ v: 1, drafts: current }));
-        }
-      } catch { /* The checkpoint can still use the reference when storage is full. */ }
+      const image = await withMigrationLock(() => migrateDraft(book.bookId, draft)).catch(() => null);
+      if (!image) return null;
       const { id, stage, imageName, form, createdAt, updatedAt } = draft;
       return { id, stage, imageName, form, createdAt, updatedAt, ...image };
     }));
@@ -1617,7 +1569,7 @@ export function draftCidsForBook(bookId: string): Map<string, string> {
     if (cid) cids.set(draft.imagePart, cid);
   }
   for (const event of readReceiptEventsRaw(bookId).events) {
-    const part = event.type === "issue" ? event.original?.imagePart : undefined;
+    const part = "original" in event ? event.original?.imagePart : undefined;
     const cid = part && safeGetItem(VAULT_PART_PREFIX + part);
     if (cid) cids.set(part, cid);
   }
@@ -1653,11 +1605,10 @@ export async function prepareVaultStore(
         const imageCid = (scope ?? indexChange)?.cids.get(draft.imagePart);
         return { ...draft, ...(imageCid ? { imageCid } : {}) };
       }
-      const decoded = dataUrlToBytes(draft.imageDataUrl);
-      const image = { cid: await storageAdd(decoded.bytes), mime: decoded.mime };
+      const image = await uploadDraftImage(draft.imageDataUrl);
       const stored: StoredReceiptDraft = {
         id: draft.id, stage: draft.stage, imageName: draft.imageName,
-        imageCid: image.cid, imageMime: image.mime, form: draft.form,
+        ...image, form: draft.form,
         createdAt: draft.createdAt, updatedAt: draft.updatedAt,
       };
       return stored;

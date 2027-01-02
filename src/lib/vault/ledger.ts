@@ -6,7 +6,7 @@ import {
 } from "./adapter";
 import { METADATA_KEY, readMetadata, recordKey } from "./metadata";
 import { INDEX_META_KEY, readIndexMetadata, revokedBookRooms } from "./indexMetadata";
-import { recordImage, VAULT_PART_PREFIX, vaultImageParts } from "./parts";
+import { recordImage, VAULT_PART_PREFIX, createVaultImageParts } from "./parts";
 import type { VaultAdapter } from "./types";
 
 // A book's local database ID and sharing flag are specific to the installation.
@@ -71,18 +71,12 @@ export function createLedgerSyncStore(bookId: string, roomId: string) {
   const currentBook = () => !revokedBookRooms().has(roomId) && loadBooks().find(book => book.id === bookId && book.roomId === roomId);
   const cutoff = () => readIndexMetadata().scopes.find(s => s.roomId === roomId)?.deletion?.deletedAt;
   return {
+    roomId,
     async snapshot(forVault = false): Promise<LedgerSnapshot> {
       if (!currentBook()) return { state: { v: 1, records: [], tombstones: [] }, cids: new Map() };
       const { state } = await collectVaultRecords({ scopeBookId: bookId, prune: forVault, strictImages: forVault });
       if (!currentBook()) return { state: { v: 1, records: [], tombstones: [] }, cids: new Map() };
-      const cids = draftCidsForBook(bookId);
-      for (const record of state.records) {
-        const part = imagePartOf(record);
-        if (!part || cids.has(part)) continue;
-        const cid = localStorage.getItem(VAULT_PART_PREFIX + part);
-        if (validDraftCid(cid)) cids.set(part, cid);
-      }
-      return { state: applyCutoff(toLedgerState(state, cutoff())), cids };
+      return { state: applyCutoff(toLedgerState(state, cutoff())), cids: new Map() };
     },
     async apply(remote: LedgerSnapshot): Promise<void> {
       for (let attempt = 0; attempt < 10; attempt++) {
@@ -140,7 +134,7 @@ export function createLedgerSyncStore(bookId: string, roomId: string) {
           { bookId, roomId, cids, deletedThrough, unreadableDrafts: new Set(unavailable.keys()) });
         if (localStorage.getItem(METADATA_KEY) !== current.token || localStorage.getItem(INDEX_META_KEY) !== indexToken) continue;
         commit();
-        // Other peers' originals are found through these addresses. A draft keeps its address itself.
+        // Legacy addresses are for local migration only.
         for (const record of merged.records) {
           const part = record.kind === "receiptEvent" ? imagePartOf(record) : undefined;
           const cid = part && cids.get(part);
@@ -181,6 +175,6 @@ export function createScopeVaultAdapter(bookId: string, roomId: string): VaultAd
         previous = next;
       });
     },
-    parts: vaultImageParts,
+    parts: createVaultImageParts(),
   };
 }

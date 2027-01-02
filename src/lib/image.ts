@@ -39,7 +39,7 @@ export function readImageFile(file: File): Promise<ImageInput> {
 
 /**
  * data URL (`data:<mime>;base64,<data>`) を MIME を保持したまま Uint8Array に
- * デコードする。mistlib storage_add へ渡すバイト列を作るために使う
+ * デコードする。
  * (下書き画像をlocalStorageへインライン保存する代わりにOPFSへ逃がす経路)。
  */
 export function dataUrlToBytes(dataUrl: string): { bytes: Uint8Array; mime: string } {
@@ -55,7 +55,7 @@ export function dataUrlToBytes(dataUrl: string): { bytes: Uint8Array; mime: stri
   return { bytes, mime };
 }
 
-/** dataUrlToBytesの逆変換。mistlib storage_getで取得したバイト列を表示可能なdata URLに戻す */
+/** dataUrlToBytesの逆変換。原本のバイト列を表示可能なdata URLに戻す */
 export function bytesToDataUrl(bytes: Uint8Array, mime: string): string {
   let binary = "";
   const chunkSize = 0x8000;

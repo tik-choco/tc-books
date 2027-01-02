@@ -12,7 +12,8 @@ import {
   receiptNoOfEntry, restoreReceiptEntries, subscribeBooks, upsertEntry,
 } from "./store";
 import { METADATA_KEY } from "./vault/metadata";
-import { readPart, VAULT_PART_PREFIX } from "./vault/parts";
+import { beforeWrite } from "../testing/opfs";
+import { readPart } from "./vault/parts";
 
 const blobs = await vi.hoisted(async () => (await import("../testing/receiptBlobs")).receiptBlobs());
 vi.mock("./mistClient", () => blobs);
@@ -301,7 +302,7 @@ describe("receipt journal", () => {
   });
 
   it.each(["render", "original storage"] as const)("publishes nothing when %s fails", async stage => {
-    const failed = stage === "original storage" ? failWrite(key => key.startsWith(VAULT_PART_PREFIX)) : undefined;
+    const failed = stage === "original storage" ? beforeWrite.mockClear().mockRejectedValueOnce(new Error("dummy quota failure")) : undefined;
     const render = stage === "render" ? vi.fn().mockRejectedValue(new Error("dummy render failure")) : renderDummyReceipt;
     await expect(issueReceipt(bookId, { input: receiptInput(), journal: journalChoice }, render))
       .rejects.toThrow(stage === "render" ? "dummy render failure" : "dummy quota failure");
@@ -483,7 +484,7 @@ describe("received documents", () => {
   });
 
   it("does not append a receive event if the original cannot be stored", async () => {
-    const failed = failWrite(key => key.startsWith(VAULT_PART_PREFIX));
+    const failed = beforeWrite.mockClear().mockRejectedValueOnce(new Error("dummy quota failure"));
     await expect(receive()).rejects.toThrow("dummy quota failure");
     expect(failed).toHaveBeenCalledOnce();
     expect(loadReceiptEvents(bookId)).toEqual([]);

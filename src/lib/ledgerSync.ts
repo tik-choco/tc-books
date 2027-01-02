@@ -1,5 +1,7 @@
 import { canonical, type VaultRecord, type VaultTombstone } from "./vault/adapter";
 import { imagePartOf, parseLedgerRecords, validDraftCid, type LedgerSnapshot } from "./vault/ledger";
+import { receiveImage, shareImage } from "./ledgerImages";
+import { readPart, imageReferences } from "./vault/parts";
 import { FUTURE_WINDOW, recordKey } from "./vault/metadata";
 
 export const MAX_LEDGER_MESSAGE_BYTES = 48 * 1024 - 1;
@@ -28,6 +30,7 @@ type WireItem = [VaultRecord | VaultTombstone, string?];
 
 export interface LedgerRoomOptions {
   nodeId: string;
+  roomId?: string;
   send(to: string | null, payload: Uint8Array): void;
   snapshot(): Promise<LedgerSnapshot>;
   apply(snapshot: LedgerSnapshot): Promise<void>;
@@ -70,12 +73,10 @@ async function hashItem(json: string): Promise<string> {
   return Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function serializeSnapshot({ state, cids }: LedgerSnapshot) {
+function serializeSnapshot({ state }: LedgerSnapshot) {
   return [...state.records, ...state.tombstones].map(record => {
-    const part = imagePartOf(record);
-    const cid = part && cids.get(part);
     const deleted = "deletedAt" in record;
-    const item: WireItem = validDraftCid(cid) ? [record, cid] : [record];
+    const item: WireItem = [record];
     return { key: recordKey(record), time: deleted ? record.deletedAt : record.updatedAt, deleted, json: canonical(item) };
   });
 }
@@ -114,6 +115,7 @@ function parseItems(items: unknown[]): LedgerSnapshot {
 export class LedgerRoomSync {
   private readonly options: LedgerRoomOptions;
   private readonly peers = new Set<string>();
+  private readonly wanted = new Set<string>();
   private lastBroadcast = new Map<string, string>();
   private pending = Promise.resolve();
   private closed = false;
@@ -151,6 +153,7 @@ export class LedgerRoomSync {
     this.closed = true;
     this.peers.clear();
     this.fragments.clear();
+    this.wanted.clear();
     this.lastBroadcast.clear();
   }
 
@@ -181,6 +184,46 @@ export class LedgerRoomSync {
 
   private async sendHello(peer: string, items: SerializedItem[], reply: boolean): Promise<void> {
     this.send(peer, { channel: "hello", digest: await ledgerDigest(items), reply });
+  }
+
+  private async requestImages(peer: string | null, records: VaultRecord[]) {
+    if (!this.options.roomId) return;
+    const want: string[] = [];
+    for (const [id, size] of imageReferences({ records })) {
+      if (await readPart(id, size)) {
+        this.wanted.delete(id);
+        continue;
+      }
+      this.wanted.add(id);
+      want.push(id);
+      if (want.length === 64) this.send(peer, { channel: "images", want: want.splice(0) });
+    }
+    if (want.length) this.send(peer, { channel: "images", want });
+  }
+
+  private async exchangeImages(peer: string, message: Record<string, unknown>) {
+    const { roomId } = this.options;
+    const asking = message.want !== undefined;
+    const items = asking ? message.want : message.have;
+    if (!roomId || !Array.isArray(items) || !items.length || items.length > 64) return;
+    const snapshot = await this.options.snapshot();
+    const references = imageReferences(snapshot.state);
+    for (const item of items) {
+      if (!this.peers.has(peer)) return;
+      if (!asking && (!Array.isArray(item) || item.length !== 2 || !validDraftCid(item[1]))) continue;
+      const id = asking ? item : item[0];
+      const size = references.get(id);
+      if (size === undefined) continue;
+      references.delete(id);
+      try {
+        if (asking) {
+          const cid = await shareImage(roomId, id, size);
+          if (cid) this.send(peer, { channel: "images", have: [[id, cid]] });
+        } else if (this.wanted.has(id)) {
+          if (await receiveImage(roomId, id, size, item[1])) this.wanted.delete(id);
+        }
+      } catch { /* Retry missing images on the next sync without blocking other originals. */ }
+    }
   }
 
   private sendRecords(to: string | null, items: SerializedItem[]): void {
@@ -220,10 +263,18 @@ export class LedgerRoomSync {
   flush(): Promise<void> {
     if (!this.peers.size) return Promise.resolve();
     return this.run(async () => {
-      const items = serializeSnapshot(await this.options.snapshot());
+      const snapshot = await this.options.snapshot();
+      const items = serializeSnapshot(snapshot);
       if (!this.peers.size) return;
-      this.sendRecords(null, items.filter(item => this.lastBroadcast.get(item.key) !== item.json));
+      const changes = items.filter(item => this.lastBroadcast.get(item.key) !== item.json);
+      this.sendRecords(null, changes);
       this.lastBroadcast = new Map(items.map(item => [item.key, item.json]));
+      // Avoid re-reading every original on unrelated journal edits.
+      const changed = new Set(changes.map(item => item.key));
+      const refs = imageReferences(snapshot.state);
+      for (const id of this.wanted) if (!refs.has(id)) this.wanted.delete(id);
+      const records = snapshot.state.records.filter(record => changed.has(recordKey(record)) || this.wanted.has(imagePartOf(record) ?? ""));
+      await this.requestImages(null, records);
     });
   }
 
@@ -267,7 +318,8 @@ export class LedgerRoomSync {
       if (!digest || typeof message.reply !== "boolean") return Promise.resolve();
       this.addPeer(peer);
       return this.run(async () => {
-        const items = serializeSnapshot(await this.options.snapshot());
+        const snapshot = await this.options.snapshot();
+        const items = serializeSnapshot(snapshot);
         const changes = await Promise.all(items.map(async item => {
           const known = digest.get(item.key);
           if (!known || item.time > known[1]) return item;
@@ -278,9 +330,11 @@ export class LedgerRoomSync {
         const cfg = parseConfig(this.cfgHandler?.current());
         if (cfg) this.send(peer, { channel: "vault-cfg", cfg });
         if (!message.reply) await this.sendHello(peer, items, true);
+        await this.requestImages(peer, snapshot.state.records);
       });
     }
     if (!this.peers.has(peer)) return Promise.resolve();
+    if (message.channel === "images") return this.run(() => this.exchangeImages(peer, message));
     if (message.channel === "records") {
       let next: LedgerSnapshot;
       try {
@@ -289,7 +343,9 @@ export class LedgerRoomSync {
         next = parseItems(items);
       } catch { return Promise.resolve(); }
       return this.run(async () => {
-        if (this.peers.has(peer)) await this.options.apply(next);
+        if (!this.peers.has(peer)) return;
+        await this.options.apply(next);
+        await this.requestImages(null, next.state.records);
       });
     }
     if (message.channel === "vault-cfg") {

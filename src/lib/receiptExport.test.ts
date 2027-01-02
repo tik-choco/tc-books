@@ -1,3 +1,4 @@
+import { files } from "../testing/opfs";
 import { crc32, deflateRawSync } from "node:zlib";
 import { beforeEach, expect, it, vi } from "vitest";
 import { putLegacyReceipt } from "../testing/legacyReceipts";
@@ -18,6 +19,7 @@ const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 beforeEach(() => {
   localStorage.clear();
   blobs.clear();
+  files().clear();
 });
 
 function unzipStored(bytes: Uint8Array) {
@@ -152,6 +154,7 @@ async function makeArchive() {
   const archive = await exportReceipts(book, receiptStates(events), receivedStates(events), await verifyReceiptLog(events));
   localStorage.clear();
   blobs.clear();
+  files().clear();
   return { book, issued, received, events, bytes: archive.bytes };
 }
 

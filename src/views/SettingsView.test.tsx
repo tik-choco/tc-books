@@ -1,3 +1,4 @@
+import { files } from "../testing/opfs";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, expect, it, vi } from "vitest";
@@ -33,6 +34,7 @@ afterEach(() => {
   act(() => render(null, root));
   localStorage.clear();
   blobs.clear();
+  files().clear();
   vi.clearAllMocks();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -195,6 +197,7 @@ it("restores a selected ZIP with its original and reports the count in Settings"
   const { bytes } = await exportReceipts(book, [], states, await verifyReceiptLog([event]));
   localStorage.clear();
   blobs.clear();
+  files().clear();
 
   showBackupTab();
   const confirm = vi.fn(() => true);

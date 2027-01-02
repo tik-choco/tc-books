@@ -2,11 +2,7 @@
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Account, JournalEntry } from '../../types';
-const blobs = vi.hoisted(() => ({ values: new Map<string, Uint8Array>(), next: 0 }));
-vi.mock('../mistClient', () => ({
-  storageAdd: async (bytes: Uint8Array) => { const id = 'review-' + ++blobs.next; blobs.values.set(id, bytes.slice()); return id; },
-  storageGet: async (id: string) => { const bytes = blobs.values.get(id); if (!bytes) throw new Error('missing'); return bytes.slice(); },
-}));
+import { cachePart } from "./parts";
 import * as store from '../store';
 import { createVaultAdapter } from './adapter';
 import { METADATA_KEY } from './metadata';
@@ -125,8 +121,8 @@ it('keeps binary receipt images out of a checkpoint exceeding the main slot limi
   // Deterministic high-entropy stand-in for an already compressed receipt photo.
   let seed = 0x12345678;
   for (let i = 0; i < image.length; i++) { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; image[i] = seed & 255; }
-  blobs.values.set('large-image', image);
-  const drafts = Array.from({ length: 9 }, (_, i) => ({ id: 'draft-' + i, stage: 'preview', imageName: 'receipt.png', imageCid: 'large-image', imageMime: 'image/png', form: null, createdAt: date, updatedAt: date }));
+  const imagePart = await cachePart(image);
+  const drafts = Array.from({ length: 9 }, (_, i) => ({ id: 'draft-' + i, stage: 'preview', imageName: 'receipt.png', imagePart, imageSize: image.length, imageMime: 'image/png', form: null, createdAt: date, updatedAt: date }));
   localStorage.setItem('tc-books:receipt-drafts-v1:default', JSON.stringify({ v: 1, drafts }));
   const adapter = createVaultAdapter();
   const state = await adapter.snapshot();

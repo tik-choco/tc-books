@@ -1,3 +1,4 @@
+import { files } from "../../testing/opfs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createVault, EscrowClient, defaultSettings, deriveEscrowKeys, generateVaultCode, loadAppState, saveAppState, saveSettings } from "@tik-choco/mistvault";
 import { MemoryProvider } from "@tik-choco/mistvault/testing";
@@ -50,6 +51,7 @@ const stop: Array<() => void> = [];
 beforeEach(() => {
   localStorage.clear();
   mocks.blobs.clear();
+  files().clear();
   mocks.handlers.clear();
   mocks.broadcast.mockClear();
   mocks.isWriter.mockReturnValue(true);
@@ -278,6 +280,7 @@ it("restores a signed v1 checkpoint with parts into scoped backups, then restore
 
   localStorage.clear();
   mocks.blobs.clear();
+  files().clear();
   saveSettings(settings, localStorage);
   saveAppState("tc-books", watermark, localStorage);
   const scopes = startScopes(() => provider);
@@ -324,6 +327,7 @@ it("restores a signed v1 checkpoint with parts into scoped backups, then restore
 
   localStorage.clear();
   mocks.blobs.clear();
+  files().clear();
   saveSettings(settings, localStorage);
   const fresh = startScopes(() => provider);
   const controller = createVault({ adapter: createIndexVaultAdapter(fresh.publishMigratedScopes), transport: provider });

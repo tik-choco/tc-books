@@ -4,7 +4,7 @@ import type { VaultStoreBook, VaultStoreData } from "../store";
 import { clampStamp, FUTURE_WINDOW, MAX_TIME, METADATA_KEY, initializeMetadata, recordKey, TOMBSTONE_AGE, writeMetadata } from "./metadata";
 import type { RecordId, RecordKind, Revision } from "./metadata";
 import type { VaultAdapter } from "./types";
-import { cachePart, vaultImageParts } from "./parts";
+import { cachePart, createVaultImageParts } from "./parts";
 import type { ImagePart } from "./parts";
 import { dataUrlToBytes } from "../image";
 import { newBookRoom, validBookRoom } from "../bookRoom";
@@ -416,6 +416,6 @@ export function createVaultAdapter(merge = mergeVaultRecords): VaultAdapter<Vaul
       throw new Error("Books changed while restoring the vault state");
     },
     subscribe: subscribeVaultChanges,
-    parts: vaultImageParts,
+    parts: createVaultImageParts(),
   };
 }

@@ -51,6 +51,7 @@ export default defineConfig(({ mode }) => {
     // failures there look like failures here.
     exclude: ['**/node_modules/**', '**/dist/**', '**/.claude/**', '**/.git/**'],
     environment: 'happy-dom',
+    setupFiles: ['./src/testing/opfs.ts'],
     // Node 22+ ships an experimental global localStorage that otherwise
     // shadows happy-dom's implementation (missing e.g. .clear()).
     execArgv: ['--no-experimental-webstorage'],

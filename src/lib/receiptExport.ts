@@ -136,7 +136,7 @@ export async function exportReceipts(book: Book, states: ReceiptState[], receive
   for (const { event, receipt } of states) {
     const original = event.type === "issue" ? event.original : undefined;
     if (!original) continue;
-    const bytes = await readPart(original.imagePart);
+    const bytes = await readPart(original.imagePart, original.imageSize);
     if (!bytes) { missing.push(receipt.no); continue; }
     const name = receiptFileName(receipt, original.imageMime);
     originals.set(receipt.id, name);
@@ -144,7 +144,7 @@ export async function exportReceipts(book: Book, states: ReceiptState[], receive
   }
   const receivedFiles = new Map<string, string>();
   for (const state of received) {
-    const bytes = await readPart(state.original.imagePart);
+    const bytes = await readPart(state.original.imagePart, state.original.imageSize);
     if (!bytes) { missing.push(state.original.name); continue; }
     const name = receivedFileName(state);
     receivedFiles.set(state.document.id, name);
@@ -229,7 +229,7 @@ export async function importReceiptArchive(zipped: Uint8Array): Promise<ImportRe
   if (backup.size > MAX_BUNDLE_BYTES) throw new Error("バックアップが大きすぎます。");
   // 途中のファイルが壊れていても帳簿と履歴は戻るよう、先に取り込む。
   const result = importMultiBookBundle(new TextDecoder().decode(await backup.read()));
-  const wanted = new Set(loadBooks().flatMap(book => loadReceiptEvents(book.id)).flatMap(event => "original" in event && event.original ? [event.original.imagePart] : []));
+  const wanted = new Map(loadBooks().flatMap(book => loadReceiptEvents(book.id)).flatMap(event => "original" in event && event.original ? [[event.original.imagePart, event.original.imageSize] as const] : []));
   let originalsRestored = 0;
   const unreadable: string[] = [];
   for (const file of files) {
@@ -238,7 +238,7 @@ export async function importReceiptArchive(zipped: Uint8Array): Promise<ImportRe
     if (!bytes) { unreadable.push(file.name); continue; }
     // 内容のハッシュが履歴と一致するものだけを受け入れる。
     const id = await partId(bytes);
-    if (!wanted.has(id) || await readPart(id)) continue;
+    if (wanted.get(id) !== bytes.length || await readPart(id, bytes.length)) continue;
     await writePart(id, bytes);
     originalsRestored++;
   }
